@@ -132,7 +132,7 @@
   .usage-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
   .usage-heading h2 { margin-bottom: 0; }
   .usage-date { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 6px; }
-  .usage-date select { max-width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--border);
+  .usage-date select, .usage-date input[type="date"] { max-width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--border);
                        border-radius: 7px; background: var(--panel); color: var(--fg); font: inherit; }
   .usage-kpi { flex: 1 1 130px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; }
   .usage-kpi .v { font-size: 20px; font-weight: 600; }
@@ -196,7 +196,7 @@
   }
   @media (max-width: 640px), (pointer: coarse) {
     body { font-size: 15px; }
-    button, .sidenav a, .reserveInput, .usage-date select { min-height: 44px; }
+    button, .sidenav a, .reserveInput, .usage-date select, .usage-date input[type="date"] { min-height: 44px; }
     .meta a, .provider-row a { display: inline-flex; align-items: center; min-height: 44px; }
     button { padding: 10px 14px; }
     button.sm { padding: 8px 12px; font-size: 13px; }
@@ -286,7 +286,7 @@
       </form>
     </section>
     <section class="card wide" id="acctCard">
-      <h2>WorkBuddy 微信账号池 <span class="n" id="acctCount"></span></h2>
+      <h2>WorkBuddy 微信账号池 <span class="n" id="acctCount"></span><span class="n" id="acctPool"></span></h2>
       <p class="hint" id="firstAccountHint" hidden>先扫码接入一个 WorkBuddy 账号，再到「Hermes 对接」复制客户端配置。</p>
       <div class="banner" id="expiryBar" hidden>
         <span>积分到期预警</span>
@@ -404,7 +404,7 @@
         <div class="usage-kpis" id="usageKpis"></div>
         <div class="usage-block"><h3>每日成本与请求量</h3>
           <div class="usage-sub">橙线：请求次数 · 虚线：7 日平均 · 浅色柱：数据可能不完整</div>
-          <label class="usage-date">日期明细 <select id="usageDay" aria-controls="usageDetail"></select></label>
+          <label class="usage-date">日期区间 <input type="date" id="usageStart" aria-controls="usageDetail"> – <input type="date" id="usageEnd" aria-controls="usageDetail"></label>
           <div class="usage-detail-cap" id="dailyUsdLabel">CC Switch（美元）</div>
           <div class="usage-chart" id="chDaily"></div>
           <div class="usage-detail-cap" id="dailyCreditLabel">WorkBuddy 网关（点数）</div>
@@ -617,6 +617,11 @@ function expiryNote(a) {
 }
 function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccounts) {
   $(`#${id}Count`).textContent = `共 ${accounts.length} 个`;
+  // 剩余积分总池：该卡片内已确认额度的账号剩余之和（仅「微信账号池」卡片展示）。
+  if (id === 'acct' && $(`#${id}Pool`)) {
+    const pool = accounts.reduce((sum, a) => a.quota && a.quota.known ? sum + (a.quota.remaining || 0) : sum, 0);
+    $(`#${id}Pool`).textContent = accounts.length ? ` · 总池剩余 ${fmtQuota(pool)}` : '';
+  }
   const body = $(`#${id}Body`);
   if (!accounts.length) {
     const hint = id === 'checkinOnly' && canManageAccounts ? '可扫码添加，或从微信账号池移入。' : '';

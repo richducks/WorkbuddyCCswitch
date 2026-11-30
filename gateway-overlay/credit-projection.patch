@@ -1,0 +1,20 @@
+diff --git a/main.go b/main.go
+index 7309658..845c862 100644
+--- a/main.go
++++ b/main.go
+@@ -2268,6 +2268,15 @@ func observeModelCredit(r *http.Request, acc *Account, model string, usage map[s
+ 		state.CostClass = modelCostPaid
+ 	}
+ 	state.ObservedAt = time.Now()
++	// 请求实测积分立即从内存余额扣减（本地投影）：上游额度读数每 5 分钟才同步一次，
++	// 刷新间隙内爆发流量会凭陈旧偏高的余额穿透保留额度闸门。投影只会偏低（偏保守
++	// 方向），下一次上游刷新自动校正；额度未知、不限量或免费模型不扣减。
++	if credit > 0 && acc.QuotaKnown && !acc.QuotaUnlimited && acc.QuotaRemaining > 0 {
++		acc.QuotaRemaining -= credit
++		if acc.QuotaRemaining < 0 {
++			acc.QuotaRemaining = 0
++		}
++	}
+ 	quotaExhausted := acc.QuotaExhausted
+ 	path := acc.Path
+ 	site := acc.Profile().Key

@@ -11,10 +11,11 @@
   let D = null;
   let loaded = false;
   let loading = false;
-  let selDay = null; // 当前穿透展示的日期（图1柱点击）
+  let selRange = null; // 当前穿透展示的日期区间 [起, 止]（含端点；图1柱点击为单日区间）
   const tip = $("#usageTip");
   const card = $("#usageCard");
-  const picker = $("#usageDay");
+  const startInput = $("#usageStart");
+  const endInput = $("#usageEnd");
   const refreshBtn = $("#usageRefreshBtn");
   const feedback = $("#usageRefreshInfo");
   const empty = $("#usageUnavailable");
@@ -102,7 +103,7 @@
     const step = Math.max(1, Math.ceil(n / 10));
     days.forEach((d, i) => {
       const x = ml + band * i + (band - bw) / 2, y0 = mt + ph, v = d[valKey];
-      const sel = d.day === selDay;
+      const sel = Boolean(selRange && d.day >= selRange[0] && d.day <= selRange[1]); // 区间内柱都描边高亮
       if (v > 0) {
         const bar = el("rect", { x, y: yV(v), width: bw, height: Math.max(y0 - yV(v), 0.5),
                                  fill: barColor, rx: 1.5, "fill-opacity": d.partial ? 0.4 : 0.85,
@@ -121,7 +122,7 @@
       const hit = el("rect", { x: ml + band * i, y: mt, width: band, height: ph, fill: "transparent" }, svg);
       if (d.req) hit.style.cursor = "pointer";
       bindTip(hit, `<b>${esc(d.day)}</b>${d.partial ? " · 数据不完整" : ""}<br>CC Switch <b>${fmtMoney(d.cost)}</b> · 网关 <b>${fmtCredit(d.credit)}</b><br>${fmtInt(d.req)} 次`);
-      if (d.req) hit.addEventListener("click", () => selectDay(selDay === d.day ? "" : d.day));
+      if (d.req) hit.addEventListener("click", () => selectDay(selRange && selRange[0] === d.day && selRange[1] === d.day ? "" : d.day));
     });
   }
   // 通用堆叠柱带：按链取各自的 parts 数组与单位
@@ -166,14 +167,16 @@
   }
   // ---- 穿透：当天分时段柱 + 按模型明细表（数据来自快照 day_detail） ----
   const WD_ZH = ["日", "一", "二", "三", "四", "五", "六"];
-  function selectDay(day) {
-    selDay = day || null;
-    picker.value = day;
-    $("#usageDetail").hidden = !selDay;
+  function selectRange(s, e) {
+    selRange = e ? [s, e] : null;
+    startInput.value = s || "";
+    endInput.value = e || "";
+    $("#usageDetail").hidden = !selRange;
     tip.style.display = "none";
     renderDaily();
-    if (selDay) drawDetail(selDay);
+    if (selRange) drawDetail(selRange[0], selRange[1]);
   }
+  function selectDay(day) { selectRange(day, day); } // 图1柱点击：单日穿透
   // 单链分时柱：hours = [[时, 本单位成本, 次数], ...]（稀疏）
   function drawDetailHour(sel, hours, fmt, color) {
     const f = frame(sel, 150), { svg, ml, mt, pw, ph } = f;
@@ -215,11 +218,35 @@
     const sumV = rows.reduce((a, r) => a + r[1], 0), sumR = rows.reduce((a, r) => a + r[2], 0);
     tot.append(mk("td", "合计"), mk("td", fmt(sumV)), mk("td", fmtInt(sumR)));
   }
-  function drawDetail(day) {
-    const det = (D.day_detail || {})[day];
-    const dt = new Date(day + "T12:00:00+08:00");
-    $("#detailTitle").textContent = `${day.slice(5)}（周${WD_ZH[dt.getUTCDay()]}）分时段与模型明细 · 北京时间`;
-    $("#detailSub").textContent = "这份快照没有当日明细，请刷新数据。";
+  function drawDetail(s, e) {
+    // 区间聚合：把 [s, e] 内每天的分时段与按模型数据累加成一份明细
+    const inRange = Object.keys(D.day_detail || {}).filter((d) => d >= s && d <= e);
+    const chainDet = (chain) => {
+      const hours = Array.from({ length: 24 }, () => [0, 0]);
+      const models = new Map();
+      for (const d of inRange) {
+        const det = D.day_detail[d];
+        for (const [h, val, req] of det.hours?.[chain] || []) { hours[h][0] += val; hours[h][1] += req; }
+        for (const [model, val, req] of det.models?.[chain] || []) {
+          const acc = models.get(model) || [0, 0];
+          acc[0] += val; acc[1] += req;
+          models.set(model, acc);
+        }
+      }
+      return {
+        hours: hours.map(([val, req], h) => [h, val, req]).filter((r) => r[2] > 0),
+        models: [...models.entries()].map(([model, [val, req]]) => [model, val, req]).sort((a, b) => b[1] - a[1]),
+      };
+    };
+    const byChain = { codex: chainDet("codex"), gateway: chainDet("gateway") };
+    const det = { hours: { codex: byChain.codex.hours, gateway: byChain.gateway.hours },
+                  models: { codex: byChain.codex.models, gateway: byChain.gateway.models } };
+    const oneDay = s === e;
+    const dt = new Date(s + "T12:00:00+08:00");
+    $("#detailTitle").textContent = oneDay
+      ? `${s.slice(5)}（周${WD_ZH[dt.getUTCDay()]}）分时段与模型明细 · 北京时间`
+      : `${s.slice(5)} ~ ${e.slice(5)} 分时段与模型明细 · 北京时间`;
+    $("#detailSub").textContent = oneDay ? "这份快照没有当日明细，请刷新数据。" : "这份快照没有所选区间的明细，请刷新数据。";
     const usd = Boolean(det?.models?.codex?.length);
     const credits = Boolean(det?.models?.gateway?.length);
     $("#detailSub").hidden = usd || credits;
@@ -345,7 +372,7 @@
   }
   function renderAll() {
     renderKpis(); renderDaily(); renderModel(); renderHour(); renderHeat(); renderCache();
-    if (selDay && !$("#usageDetail").hidden) drawDetail(selDay); // resize 后重画穿透图
+    if (selRange && !$("#usageDetail").hidden) drawDetail(selRange[0], selRange[1]); // resize 后重画穿透图
   }
   function announce(message) {
     feedback.textContent = message;
@@ -372,11 +399,12 @@
         $("#usageBody").hidden = true;
       } else {
         D = doc.payload;
-        const days = D.days.filter(day => day.req).map(day => day.day).reverse();
-        picker.replaceChildren(new Option("选择日期", ""), ...days.map(day => new Option(day, day)));
-        if (!days.includes(selDay)) selDay = null;
-        picker.value = selDay || "";
-        $("#usageDetail").hidden = !selDay;
+        const days = D.days.filter(day => day.req).map(day => day.day).sort();
+        for (const inp of [startInput, endInput]) { inp.min = days[0] || ""; inp.max = days[days.length - 1] || ""; }
+        if (selRange && !(selRange[0] >= days[0] && selRange[1] <= days[days.length - 1])) selRange = null; // 区间端点已不在快照内则收起
+        if (selRange) { startInput.value = selRange[0]; endInput.value = selRange[1]; }
+        else { startInput.value = endInput.value = ""; }
+        $("#usageDetail").hidden = !selRange;
         empty.hidden = true;
         $("#usageBody").hidden = false;
         renderAll();
@@ -398,8 +426,14 @@
       refreshBtn.textContent = "刷新数据";
     }
   }
-  picker.onchange = () => selectDay(picker.value);
-  $("#usageDetailClose").onclick = () => { selectDay(""); picker.focus(); };
+  function onRangeChange() {
+    const s = startInput.value, e = endInput.value;
+    if (!s && !e) return selectRange("", null); // 两端都清空 = 收起明细
+    if (!s || !e) return; // 只选了一端，等另一端选完
+    selectRange(s <= e ? s : e, s <= e ? e : s); // 起止颠倒时自动交换
+  }
+  startInput.onchange = endInput.onchange = onRangeChange;
+  $("#usageDetailClose").onclick = () => { selectRange("", null); startInput.focus(); };
   refreshBtn.onclick = () => refresh(true);
   document.addEventListener("wb:tab", (event) => {
     if (event.detail !== card.id) return;
