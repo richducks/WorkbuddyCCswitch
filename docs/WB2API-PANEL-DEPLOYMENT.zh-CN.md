@@ -230,3 +230,13 @@ cd <repo> && docker compose up -d --build wb2api-panel
   10. `restart` 后 healthy，账号池仍在；面板「余额后台刷新每 5m」从上游重采样致余额显示短暂回跳（401→408），扣分以 `usage.credit` 与 request-logs 为准，无数据丢失。
 - **偏离说明**：余额显示可能短暂滞后于本地记账（每 5 分钟上游采样）；如需以余额判断用量，以 request-logs 累计 `usage.credit` 为准。
 - **回滚**：`docker compose stop wb2api-panel` 停新栈（数据保留）；旧目录数据迁移时未删，可随时按第 7 节恢复。
+
+## 10. Hermes MCP 接入（2026-12-01，应用户要求）
+
+面板自带 MCP 端点（`POST /mcp`，JSON-RPC 2.0 streamable HTTP，纯 POST 形态），已接入本机 Hermes：
+
+- 配置位置：`~/.hermes/config.yaml` 顶层 `mcp_servers:` 段新增条目 `wb2api`：HTTP 传输，`url: http://127.0.0.1:7863/mcp`，`headers.Authorization: Bearer <wb2api-panel/config.json 的 api_key>`，`timeout: 900`、`connect_timeout: 60`、`enabled: true`。密钥只存于 config.yaml（0600），不进仓库。
+- 提供 5 个工具（`mcp__wb2api__*`）：`list_generation_models`（kind=image/video）、`generate_image`（必填 prompt；可选 model/n/quality/size）、`edit_image`（prompt+image）、`generate_video`（必填 prompt；可选 model/seconds/aspect_ratio/wait/timeout_seconds/image 等）、`get_video_task`（按 task_id 轮询）。
+- 验证：用 Hermes 同款 `mcp` SDK（`streamable_http_client`）按 config.yaml 实际值执行 initialize + list_tools，握手成功（server `workbuddy2api`，proto `2025-06-18`，5 工具全在）。未消耗积分。
+- 生效方式：新会话启动时自动加载（写入后需新开窗口；视频工具默认同步等待，`timeout: 900` 覆盖最长 15s 视频；并发限 1，低频调用）。
+- 回滚：删除 `~/.hermes/config.yaml` 中 `mcp_servers.wb2api` 条目即可，不影响面板本身。
