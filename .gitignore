@@ -14,3 +14,12 @@ __pycache__/
 *.db
 .DS_Store
 /config/config.json
+
+# wb2api-panel 媒体网关：二进制与私有数据不进 git（见 docs/WB2API-PANEL-DEPLOYMENT.zh-CN.md 5.4）
+/wb2api-panel/wb2api
+/wb2api-panel/wb2api.exe
+/wb2api-panel/*.zip
+/wb2api-panel/config.json
+/wb2api-panel/auths/
+/wb2api-panel/data/
+/wb2api-panel/logs/
