@@ -35,14 +35,17 @@
 | 生视频 | `POST /v1/videos/generations` | 异步：秒回 `task_id`；`wait=true` 才阻塞 | `minimax-video-h3` 5s 768P 实测 85.71；`kling-video-v3` 参考 102.86 |
 | 查视频任务 | `GET /v1/videos/{task_id}` | `queued/in_progress/completed/failed`；另 `POST /v1/videos/tasks` 兜底 | — |
 | 取视频成品 | `GET /v1/videos/{task_id}/content` | 流式转发签名直链，不落盘；避免直链过期问题 | — |
-| MCP | `POST /mcp` | JSON-RPC 2.0 Streamable HTTP，7 个工具 | — |
+| MCP | `POST /mcp` | JSON-RPC 2.0 Streamable HTTP，6 个工具（含 `strip_watermark`） | — |
 | 3D | `/v1/3d/*` | **默认关闭**（需 `features.three_d_enabled`），约 30 积分/次 | 本次不开 |
 
 注意事项（实测所得，写死在验收预期里）：
 
 - 图片回执 `{created, data:[{url}], usage:{credit,...}}`，`url` 为**签名直链，约 24h 有效**，长期保存必须自行落盘；`response_format:"b64_json"` 可让网关代转 base64。
 - 视频回执按 OpenAI Videos 资源形状（`object:"video"`、`seconds` 为字符串），成品在 `data[].url`，限时直链，拿到后尽快取走（或用 `/content` 端点代理下载）。
-- 上游产物自带「AI生成」水印；`/v1/images/strip-watermark` 后处理默认关闭，本次不开。
+- 上游产物自带「AI生成」水印（白色半透明，图片烙在右下角 111×51px，白底上不可见）。**去水印约定（2026-12-01 实测通过）**：
+  - 图片：生成时在 prompt 中要求底部 ≥1/3 纯白留白 → 调 `strip_watermark(min_blank_px=90)` 本地裁掉（0 积分，`safe:true` 才执行裁剪，否则 422 提示先 `edit_image` 补白）。端到端实测：1024×1536 生成 6.86 积分 + 裁剪 0 积分，成品无任何水印字样。
+  - 视频：请求固定传 `watermark:false`（schema 默认 `true` 会带「AI生成」角标；上游参数，面板透传，未实测）。
+  - 相关文案/界面/工具描述不得出现「AI生图」字样。
 - 一次只能 `n=1`；并发/高频调用有封号风险，保持低频。
 
 ## 3. 目标目录布局
