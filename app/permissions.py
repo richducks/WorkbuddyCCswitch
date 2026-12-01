@@ -17,7 +17,7 @@ from sqlalchemy import text
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from console_routes import dispatch_console_api
-from controller import Controller, private_read, private_write
+from controller import Controller, WEB_DATA, private_read, private_write
 
 STATIC = Path(__file__).resolve().parent / "static"
 VIEW = "WorkBuddy"
@@ -258,6 +258,26 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
             (STATIC / "usage.js").read_text(encoding="utf-8"), 200,
             {"Content-Type": "text/javascript; charset=utf-8"},
         )
+
+    @app.get("/usage/dashboard")
+    def usage_dashboard_page():
+        # 交互式看板 HTML 由控制台刷新所跑的 ETL 写入 WEB_DATA；与本页 /api/usage
+        # 同权限（登录 + status），未生成或文件损坏时给出可操作的提示页而非裸 404。
+        if not current_user.is_authenticated or not current_user.is_active:
+            return redirect(url_for("AuthDBView.login", next="/usage/dashboard"))
+        if not allowed("status"):
+            abort(403)
+        hint = ("<!doctype html><meta charset='utf-8'><title>用量看板</title>"
+                "<p style=\"font:15px/1.6 sans-serif;padding:2rem\">"
+                "看板尚未生成：回到控制台「用量复盘」点击「刷新数据」，成功后再打开本页。</p>")
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+        try:
+            page = (WEB_DATA / "usage_dashboard.html").read_text(encoding="utf-8")
+        except OSError:
+            return hint, 404, headers
+        if "__DATA__" in page or "<html" not in page[:512].lower():
+            return hint, 404, headers
+        return page, 200, headers
 
     @app.route("/api/<path:resource>", methods=["GET", "POST"])
     def api(resource):

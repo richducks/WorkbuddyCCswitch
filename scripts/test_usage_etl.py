@@ -22,11 +22,13 @@ class UsageETLTests(unittest.TestCase):
         self.snapshot = self.root / "usage_snapshot.json"
         self.ledger = self.root / "ledger.db"
 
-    def run_etl(self, source=""):
+    def run_etl(self, source="", html=None):
+        env = {**os.environ, "CC_SWITCH_DB": str(source), "GW_STATS": str(self.stats),
+               "BEHAVIOR_LEDGER_DB": str(self.ledger), "WB_USAGE_SNAPSHOT": str(self.snapshot)}
+        if html:
+            env["WB_USAGE_HTML"] = str(html)
         return subprocess.run(
-            [sys.executable, str(ETL)], check=False, capture_output=True, text=True,
-            env={**os.environ, "CC_SWITCH_DB": str(source), "GW_STATS": str(self.stats),
-                 "BEHAVIOR_LEDGER_DB": str(self.ledger), "WB_USAGE_SNAPSHOT": str(self.snapshot)},
+            [sys.executable, str(ETL)], check=False, capture_output=True, text=True, env=env,
         )
 
     def write_stats(self, *rows):
@@ -53,6 +55,22 @@ class UsageETLTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = json.loads(self.snapshot.read_text(encoding="utf-8"))
         self.assertEqual((payload["kpi"]["requests"], payload["days"]), (0, []))
+
+    def test_dashboard_html_is_opt_in_and_survives_failures(self):
+        dashboard = self.root / "usage_dashboard.html"
+        self.run_etl()  # 未设置 WB_USAGE_HTML（宿主夜间 ETL）：不写看板
+        self.assertFalse(dashboard.exists())
+        dashboard.write_text("previous dashboard", encoding="utf-8")
+        self.stats.write_text("{broken data", encoding="utf-8")
+        self.assertNotEqual(self.run_etl(html=dashboard).returncode, 0)
+        self.assertEqual(dashboard.read_text(encoding="utf-8"), "previous dashboard")
+        self.write_stats({"account": "fixture-account", "at": self.now * 1000,
+                          "model": "auto", "resolvedModel": "fixture-model", "credit": 1})
+        self.assertEqual(self.run_etl(html=dashboard).returncode, 0)
+        page = dashboard.read_text(encoding="utf-8")
+        self.assertIn("<html", page[:200].lower())
+        self.assertNotIn("__DATA__", page)
+        self.assertIn("fixture-model", page)
 
     def test_broken_configured_source_preserves_last_snapshot(self):
         self.snapshot.write_text("previous snapshot", encoding="utf-8")

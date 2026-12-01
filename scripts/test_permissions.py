@@ -197,6 +197,31 @@ class PermissionsTests(unittest.TestCase):
         self.assertEqual(response.get_json(), {"available": False, "hint": "missing"})
         self.assertEqual(self.controller.usage_snapshot.call_count, 1)
 
+    def test_dashboard_page_is_session_gated_and_never_serves_broken_files(self):
+        # /usage/dashboard 与 /api/usage 同权限（登录 + status）；未登录跳登录页，
+        # 文件缺失或仍是未渲染模板（含 __DATA__）时返回带操作提示的 404 页。
+        import permissions as perm_module
+        from unittest.mock import patch as mock_patch
+        web_dir = self.root / "web"
+        web_dir.mkdir(exist_ok=True)
+        page = web_dir / "usage_dashboard.html"
+        with mock_patch.object(perm_module, "WEB_DATA", web_dir):
+            response = self.client.get("/usage/dashboard")
+            self.assertEqual(response.status_code, 302)
+            self.assertIn("/login", response.headers["Location"])
+            self.login("admin", "123456")
+            page.write_text("<html><body>usage dashboard</body></html>", encoding="utf-8")
+            response = self.client.get("/usage/dashboard")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("text/html", response.headers["Content-Type"])
+            self.assertIn("usage dashboard", response.text)
+            page.write_text('{"data": "__DATA__"}', encoding="utf-8")
+            self.assertEqual(self.client.get("/usage/dashboard").status_code, 404)
+            page.unlink()
+            missing = self.client.get("/usage/dashboard")
+            self.assertEqual(missing.status_code, 404)
+            self.assertIn("刷新数据", missing.text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

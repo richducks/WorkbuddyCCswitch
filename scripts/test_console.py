@@ -294,10 +294,12 @@ class ConsoleTests(unittest.TestCase):
         host_snapshot.write_text(json.dumps({"kpi": {"requests": 1, "credit": 2}, "days": []}))
         self.assertEqual(self.console.usage_snapshot()["payload"]["kpi"]["credit"], 9)
         self.assertTrue((self.web / "usage_ledger.db").is_file())
+        self.assertTrue((self.web / "usage_dashboard.html").is_file())
         self.assertFalse(self.console._usage_lock.locked())
 
     def test_usage_refresh_failure_keeps_old_snapshot_and_reports_error(self):
         (self.web / "usage_snapshot.json").write_text(json.dumps({"kpi": {"cost": 1}, "days": []}))
+        (self.web / "usage_dashboard.html").write_text("previous dashboard", encoding="utf-8")
         for proc in (SimpleNamespace(returncode=1, stdout="", stderr="test error"),
                      SimpleNamespace(returncode=0, stdout='{"snapshot_error": "disk full"}', stderr=""),
                      SimpleNamespace(returncode=0, stdout="{}", stderr="")):
@@ -305,6 +307,8 @@ class ConsoleTests(unittest.TestCase):
                 result = self.console.usage_refresh()
             self.assertFalse(result["ok"])
             self.assertEqual(self.console.usage_snapshot()["payload"]["kpi"]["cost"], 1)
+            self.assertEqual((self.web / "usage_dashboard.html").read_text(encoding="utf-8"),
+                             "previous dashboard")
             self.assertEqual(list(self.web.glob(".usage-*")), [])
 
     def test_usage_refresh_preserves_history_until_the_old_ledger_is_migrated(self):

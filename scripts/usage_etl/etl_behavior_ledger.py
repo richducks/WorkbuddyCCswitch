@@ -197,6 +197,11 @@ def main():
         print(f"用量刷新失败：{gateway_error}", file=sys.stderr)
         sys.exit(1)
     usage_charts.write_json(snapshot, payload)
+    html_out = os.environ.get("WB_USAGE_HTML")
+    # Opt-in：只有控制台刷新（controller）会设置该变量，宿主夜间 ETL 不写看板，
+    # 避免宿主账本数据覆盖容器账本生成的看板（两套账本口径不同）。
+    summary["dashboard_path"] = (
+        usage_charts.write_text(html_out, usage_charts.render_html(payload)) if html_out else None)
     print(json.dumps(summary, ensure_ascii=False))
 
 

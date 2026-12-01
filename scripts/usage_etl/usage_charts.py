@@ -827,6 +827,27 @@ def summarize(p):
     }
 
 
+def render_html(payload):
+    """把快照渲染成自包含看板 HTML（宿主报表与控制台 /usage/dashboard 共用同一模板）。"""
+    return HTML.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("</", "<\\/"))
+
+
+def write_text(path, text):
+    """原子写文本文件（看板 HTML），与 write_json 相同的临时文件 + os.replace 模式。"""
+    path = os.path.abspath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".usage-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    return path
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=DB)
@@ -837,7 +858,7 @@ def main():
     with closing(sqlite3.connect(Path(a.db).resolve().as_uri() + "?mode=ro", uri=True)) as db, db:
         db.execute("BEGIN")
         payload = build_payload(load(db))
-    html = HTML.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("</", "<\\/"))
+    html = render_html(payload)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as fh:
         fh.write(html)

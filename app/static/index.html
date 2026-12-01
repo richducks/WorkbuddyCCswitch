@@ -163,6 +163,7 @@
   .usage-block { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px 8px; margin-top: 14px; }
   .usage-block h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
   .usage-sub { font-size: 11px; color: var(--muted); margin: 2px 0 6px; }
+  .usage-link { color: var(--link, #58a6ff); font-weight: 600; }
   .usage-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin: 2px 0 4px; }
   .usage-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
   .usage-chart svg { display: block; width: 100%; }
@@ -429,48 +430,13 @@
       <p class="hint" id="usageUnavailable" role="status" hidden></p>
       <div id="usageBody" hidden>
         <div class="usage-kpis" id="usageKpis"></div>
-        <div class="usage-block"><h3 id="dailyTitle">年度成本与请求量</h3>
-          <div class="usage-sub" id="dailySub">点击年份进入月份；橙线为请求次数</div>
-          <nav class="usage-drill" id="usageDrill" aria-label="年、月、日穿透导航"></nav>
-          <label class="usage-date">明细日期区间 <input type="date" id="usageStart" aria-controls="usageDetail"> – <input type="date" id="usageEnd" aria-controls="usageDetail"></label>
-          <div class="usage-detail-cap" id="dailyUsdLabel">CC Switch（美元）</div>
-          <div class="usage-chart" id="chDaily"></div>
-          <div class="usage-detail-cap" id="dailyCreditLabel">WorkBuddy 网关（点数）</div>
-          <div class="usage-chart" id="chDailyG"></div></div>
-        <div class="usage-block" id="usageDetail" hidden>
-          <div class="usage-heading"><h3 id="detailTitle">当日明细</h3>
-            <button type="button" class="sm" id="usageDetailClose">收起明细</button>
-          </div>
-          <p class="usage-sub" id="detailSub" hidden></p>
-          <div class="usage-detail-cols">
-            <div id="detailUsd">
-              <div class="usage-detail-cap">CC Switch（美元）</div>
-              <div class="usage-chart" id="chDetailC"></div>
-              <table class="usage-table" id="tbDetailC"></table>
-            </div>
-            <div id="detailCredit">
-              <div class="usage-detail-cap">WorkBuddy 网关（点数）</div>
-              <div class="usage-chart" id="chDetailG"></div>
-              <table class="usage-table" id="tbDetailG"></table>
-            </div>
-          </div></div>
-        <div class="usage-block"><h3>每日成本按模型构成</h3>
-          <div class="usage-legend" id="modelLegend"></div>
-          <div class="usage-chart" id="chModel"></div>
-          <div class="usage-chart" id="chModelG"></div></div>
-        <div class="usage-block"><h3>时段分布（全程汇总）</h3>
-          <div class="usage-sub">按北京时间统计；橙线为请求次数</div>
-          <div class="usage-chart" id="chHour"></div>
-          <div class="usage-chart" id="chHourG"></div></div>
-        <div class="usage-block"><h3>星期 × 时段热力图</h3>
-          <div class="usage-sub" id="heatSub">每格 = 星期几 × 小时（北京时间），如「周三 14:00–14:59」的请求次数（两链合计）；颜色越深次数越多，空格 = 0 次，白框 = 最忙时段；悬停看该格次数占比与两种成本，右侧为当天合计</div>
-          <div class="usage-chart" id="chHeat"></div></div>
-        <div class="usage-block"><h3>缓存命中率（按天）</h3>
-          <div class="usage-sub">缓存读取占全部输入 Token 的比例</div>
-          <div class="usage-chart" id="chCache"></div></div>
+        <div class="usage-block">
+          <h3>完整交互看板</h3>
+          <div class="usage-sub">年/月/日穿透、模型构成、时段分布、热力图、缓存命中率与失败率/延迟诊断集中在独立看板页；本页只保留总览数字，避免两处图表口径漂移。</div>
+          <p><a class="usage-link" href="/usage/dashboard" target="_blank" rel="noopener">打开用量看板 ↗</a></p>
+        </div>
         <p class="hint" id="usageFootnote"></p>
       </div>
-      <div id="usageTip"></div>
     </section>
     <section class="card wide setup-guide" id="setupGuideCard" hidden>
       <h2>服务端与客户端配置说明</h2>

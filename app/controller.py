@@ -259,6 +259,7 @@ class Controller:
         self._usage_read_paths = (self.usage_path,) if snapshot_override else (
             self.usage_path, WEB_DATA / "usage_snapshot.json",
         )
+        self.dashboard_path = WEB_DATA / "usage_dashboard.html"
         self._catalog: list[dict] = []
         self._catalog_refresh_at = 0.0
         self._catalog_fetching = False
@@ -525,11 +526,15 @@ class Controller:
                 return {"ok": False, "error": "已保留旧用量历史。请先按部署文档迁移原账本，再刷新。"}
             with tempfile.TemporaryDirectory(prefix=".usage-", dir=self.usage_path.parent) as work:
                 candidate = Path(work) / self.usage_path.name
+                # 看板 HTML 与快照同批生成：先落临时目录，校验通过后一起替换发布，
+                # 校验失败（如历史守卫拦截）时不会留下与快照不一致的半新看板。
+                candidate_html = Path(work) / "usage_dashboard.html"
                 env = {**os.environ,
                        "BEHAVIOR_LEDGER_DB": str(ledger),
                        "CC_SWITCH_DB": os.environ.get("CC_SWITCH_DB", str(cc_export) if cc_export.is_file() else ""),
                        "GW_STATS": os.environ.get("GW_STATS", str(ROOT / "stats.json")),
-                       "WB_USAGE_SNAPSHOT": str(candidate)}
+                       "WB_USAGE_SNAPSHOT": str(candidate),
+                       "WB_USAGE_HTML": str(candidate_html)}
                 proc = subprocess.run(
                     [sys.executable, str(etl)], env=env, capture_output=True, text=True, timeout=300,
                 )
@@ -545,7 +550,10 @@ class Controller:
                 if previous and not self._usage_keeps_history(previous, payload):
                     return {"ok": False, "error": "新账本缺少已有历史，已保留上次数据。请检查迁移的账本。"}
                 os.replace(candidate, self.usage_path)
+                if candidate_html.is_file():
+                    os.replace(candidate_html, self.dashboard_path)
                 summary["snapshot_path"] = str(self.usage_path)
+                summary["dashboard_path"] = str(self.dashboard_path)  # ETL 只知临时路径，这里报最终位置
                 return {"ok": True, "summary": summary, "snapshot": {"available": True, "payload": payload}}
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": "用量刷新超时，请稍后重试。"}
