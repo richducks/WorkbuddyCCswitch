@@ -54,6 +54,7 @@ PERMISSIONS = {
     ("POST", "labels"): "accounts",
     ("POST", "reserve"): "accounts",
     ("POST", "pins"): "accounts",
+    ("POST", "order"): "accounts",
     ("POST", "checkin/manual"): "checkin",
     ("POST", "checkin/all"): "checkin",
     ("POST", "checkin"): "checkin",

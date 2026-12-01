@@ -2,12 +2,13 @@ diff --git a/main.go b/main.go
 index a0ad0e7..10a2401 100644
 --- a/main.go
 +++ b/main.go
-@@ -1409,13 +1409,13 @@ func nextAccountForModel(model string, attempted map[*Account]bool) (*Account, a
+@@ -1409,13 +1409,14 @@ func nextAccountForModel(model string, attempted map[*Account]bool) (*Account, a
  	}
  	now := time.Now()
  
 +	// 置顶优先：同层级候选里 pins.json 置顶顺序最小者优先；置顶账号都不可用时，
 +	// 未置顶账号按原有策略选择（expireFirst 开启=额度到期最早优先，关闭=轮询距离）。
++	// 同置顶状态、同到期（或到期未知）时按 order.json 手动序号（控制台拖动）排先后。
  	pick := func(siteFilter func(string) bool) (*Account, accountSelectionKind, bool) {
  		for _, wanted := range []accountSelectionKind{selectionFreeExhausted, selectionNormal, selectionProbeExhausted} {
 -			// expireFirst 开启时在同级候选里选「额度周期到期最早」的账号（积分快到期先用掉），
@@ -19,7 +20,7 @@ index a0ad0e7..10a2401 100644
  			for i := 0; i < len(accounts); i++ {
  				idx := (rrIndex + i) % len(accounts)
  				acc := accounts[idx]
-@@ -1432,15 +1432,13 @@ func nextAccountForModel(model string, attempted map[*Account]bool) (*Account, a
+@@ -1432,15 +1432,15 @@ func nextAccountForModel(model string, attempted map[*Account]bool) (*Account, a
  				if !ok || kind != wanted {
  					continue
  				}
@@ -35,9 +36,11 @@ index a0ad0e7..10a2401 100644
  				}
 -				if bestIdx < 0 || expireFirstBetter(bestEnd, bestDist, acc.QuotaExpireAt, i) {
 -					bestIdx, bestEnd, bestDist = idx, acc.QuotaExpireAt, i
-+				rank := pinRankFor(filepath.Base(acc.Path))
-+				if bestIdx < 0 || pinCandidateBetter(bestRank, bestDist, bestEnd, rank, i, cmpEnd) {
-+					bestIdx, bestRank, bestDist, bestEnd = idx, rank, i, cmpEnd
++				name := filepath.Base(acc.Path)
++				rank := pinRankFor(name)
++				dist := orderDistFor(name, i)
++				if bestIdx < 0 || pinCandidateBetter(bestRank, bestDist, bestEnd, rank, dist, cmpEnd) {
++					bestIdx, bestRank, bestDist, bestEnd = idx, rank, dist, cmpEnd
  				}
  			}
  			if bestIdx >= 0 {

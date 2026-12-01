@@ -69,10 +69,11 @@ func pinRankFor(name string) int {
 }
 
 // pinCandidateBetter 判断同层级候选账号是否应取代当前最优：
-// 置顶账号优先于未置顶账号；置顶账号之间值小（先置顶）者优先，再按轮询距离；
+// 置顶账号优先于未置顶账号；置顶账号之间值小（先置顶）者优先；
 // 同为未置顶时交给 expireFirstBetter（到期最早优先；expireFirst 关闭时
-// 调用方传入零值 end，等价于轮询距离近者优先，与上游行为一致）。
-// dist 为相对轮询游标的距离（i 值），end 零值表示到期未知或不参与比较。
+// 调用方传入零值 end，等价于顺序键小者优先，与上游行为一致）。
+// dist 为调度顺序键（orderDistFor：手动序号优先，未设置序号按轮询距离兜底），
+// end 零值表示到期未知或不参与比较。
 func pinCandidateBetter(bestRank, bestDist int, bestEnd time.Time, rank, dist int, end time.Time) bool {
 	if rank != bestRank {
 		if bestRank == 0 {

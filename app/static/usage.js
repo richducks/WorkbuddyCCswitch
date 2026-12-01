@@ -12,6 +12,7 @@
   let loaded = false;
   let loading = false;
   let selRange = null; // 当前穿透展示的日期区间 [起, 止]（含端点；图1柱点击为单日区间）
+  let drill = { level: "year", year: "", month: "" }; // 年 → 月 → 日；年视图表示全部年份
   const tip = $("#usageTip");
   const card = $("#usageCard");
   const startInput = $("#usageStart");
@@ -62,6 +63,92 @@
       el("text", { x: f.ml - 6, y: yy + 4, "text-anchor": "end", "font-size": 10.5, fill: MUTED }, f.svg).textContent = fmt(v);
     });
   }
+  // 日快照已含完整连续日期轴；年/月仅在前端聚合，不新增统计口径。
+  function groupPeriods(days, unit) {
+    const groups = new Map();
+    for (const row of days) {
+      const key = unit === "year" ? row.day.slice(0, 4) : row.day.slice(0, 7);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    return [...groups.entries()].map(([key, rows]) => ({
+      day: rows[0].day,
+      end: rows[rows.length - 1].day,
+      title: unit === "year" ? `${key} 年` : `${key.slice(0, 4)} 年 ${Number(key.slice(5))} 月`,
+      label: unit === "year" ? `${key}年` : `${Number(key.slice(5))}月`,
+      req: rows.reduce((sum, row) => sum + row.req, 0),
+      cost: Number(rows.reduce((sum, row) => sum + row.cost, 0).toFixed(4)),
+      credit: Number(rows.reduce((sum, row) => sum + row.credit, 0).toFixed(4)),
+      partial: rows.some((row) => row.partial),
+    }));
+  }
+  function mainPeriods() {
+    if (drill.level === "year") return groupPeriods(D.days, "year");
+    const yearDays = D.days.filter((row) => row.day.startsWith(drill.year + "-"));
+    if (drill.level === "month") return groupPeriods(yearDays, "month");
+    return yearDays.filter((row) => row.day.startsWith(drill.month + "-"));
+  }
+  function showAllYears() {
+    drill = { level: "year", year: "", month: "" };
+    selectRange("", null);
+  }
+  function openYear(year) {
+    const rows = D.days.filter((row) => row.day.startsWith(year + "-"));
+    if (!rows.length) return;
+    drill = { level: "month", year, month: "" };
+    selectRange(rows[0].day, rows[rows.length - 1].day);
+  }
+  function openMonth(month) {
+    const rows = D.days.filter((row) => row.day.startsWith(month + "-"));
+    if (!rows.length) return;
+    drill = { level: "day", year: month.slice(0, 4), month };
+    selectRange(rows[0].day, rows[rows.length - 1].day);
+  }
+  function openPeriod(row) {
+    if (drill.level === "year") openYear(row.day.slice(0, 4));
+    else if (drill.level === "month") openMonth(row.day.slice(0, 7));
+    else selectDay(selRange && selRange[0] === row.day && selRange[1] === row.day ? "" : row.day);
+  }
+  function renderDrillNav() {
+    const nav = $("#usageDrill");
+    nav.textContent = "";
+    const add = (label, handler) => {
+      if (nav.childNodes.length) {
+        const sep = document.createElement("span"); sep.className = "sep"; sep.textContent = "›"; nav.appendChild(sep);
+      }
+      let node;
+      if (handler) {
+        node = document.createElement("button"); node.type = "button"; node.onclick = handler;
+      } else {
+        node = document.createElement("span"); node.className = "current"; node.setAttribute("aria-current", "true");
+      }
+      node.textContent = label;
+      nav.appendChild(node);
+    };
+    if (drill.level === "year") add("全部年份", null);
+    else {
+      add("全部年份", showAllYears);
+      add(`${drill.year} 年`, drill.level === "month" ? null : () => openYear(drill.year));
+      if (drill.level === "day") {
+        add(`${Number(drill.month.slice(5))} 月`, null);
+        if (selRange && selRange[0] === selRange[1] && selRange[0].startsWith(drill.month + "-"))
+          add(selRange[0], null);
+      }
+    }
+    const titles = {
+      year: "年度成本与请求量",
+      month: `${drill.year} 年每月成本与请求量`,
+      day: `${drill.year} 年 ${Number(drill.month.slice(5))} 月每日成本与请求量`,
+    };
+    const hints = {
+      year: "点击年份进入月份",
+      month: "点击月份进入每日",
+      day: "点击日期查看分时段与模型明细",
+    };
+    $("#dailyTitle").textContent = titles[drill.level];
+    $("#dailySub").textContent = `${hints[drill.level]} · 橙线：请求次数`
+      + (drill.level === "day" ? " · 虚线：7 日平均" : "") + " · 浅色柱：数据可能不完整";
+  }
   // KPI 卡片 + 页脚口径说明
   function renderKpis() {
     const k = D.kpi, box = $("#usageKpis");
@@ -82,9 +169,9 @@
     $("#usageFootnote").textContent =
       `${k.range}（北京时间）· 上次统计：${D.generated}`;
   }
-  // 通用日柱带：一根柱/天 + 可选请求线（右轴）+ 可选 MA7 虚线
+  // 通用周期柱带：一根柱/年、月或日 + 可选请求线（右轴）+ 可选 MA7 虚线
   function drawDailyBand(sel, valKey, fmt, barColor, opts) {
-    const days = D.days, H = 200;
+    const days = opts.days || D.days, H = 200;
     const f = frame(sel, H, opts.reqLine ? 44 : 10), { svg, ml, mt, pw, ph } = f;
     const maxV = niceMax(Math.max(...days.map((d) => d[valKey]), 0.1));
     const yV = (v) => mt + ph - (v / maxV) * ph;
@@ -99,30 +186,41 @@
                    fill: "none", stroke: C2, "stroke-width": 1.6 }, svg);
     }
     el("line", { x1: ml, x2: ml + pw, y1: mt + ph, y2: mt + ph, stroke: FG, "stroke-width": 1 }, svg);
-    const n = days.length, band = pw / n, bw = Math.max(band * 0.72, 1.5);
+    const n = days.length, band = pw / n, bw = Math.min(Math.max(band * 0.72, 1.5), 72);
     const step = Math.max(1, Math.ceil(n / 10));
     days.forEach((d, i) => {
       const x = ml + band * i + (band - bw) / 2, y0 = mt + ph, v = d[valKey];
-      const sel = Boolean(selRange && d.day >= selRange[0] && d.day <= selRange[1]); // 区间内柱都描边高亮
+      const end = d.end || d.day, title = d.title || d.day;
+      const selected = Boolean(selRange && d.day <= selRange[1] && end >= selRange[0]);
       if (v > 0) {
         const bar = el("rect", { x, y: yV(v), width: bw, height: Math.max(y0 - yV(v), 0.5),
                                  fill: barColor, rx: 1.5, "fill-opacity": d.partial ? 0.4 : 0.85,
-                                 stroke: sel ? FG : "none", "stroke-width": sel ? 1.2 : 0 }, svg);
-        bindTip(bar, `<b>${esc(d.day)}</b>${d.partial ? " · 数据不完整" : ""}${sel ? " · 已选中" : ""}<br>${opts.name} <b>${fmt(v)}</b>`);
+                                 stroke: selected ? FG : "none", "stroke-width": selected ? 1.2 : 0 }, svg);
+        bindTip(bar, `<b>${esc(title)}</b>${d.partial ? " · 数据不完整" : ""}${selected ? " · 已选中" : ""}<br>${opts.name} <b>${fmt(v)}</b>`);
       }
       if (i % step === 0 || i === n - 1)
-        el("text", { x: x + bw / 2, y: mt + ph + 14, "text-anchor": "middle", "font-size": 10, fill: sel ? FG : MUTED }, svg).textContent = d.label;
+        el("text", { x: x + bw / 2, y: mt + ph + 14, "text-anchor": "middle", "font-size": 10, fill: selected ? FG : MUTED }, svg).textContent = d.label;
     });
     if (opts.maKey) {
       el("path", { d: days.map((d, i) => `${i ? "L" : "M"}${ml + band * i + band / 2},${yV(d[opts.maKey])}`).join(""),
                    fill: "none", stroke: MUTED, "stroke-width": 1.5, "stroke-dasharray": "4 3" }, svg);
     }
-    // 悬停列：一条列出两链，免得来回对上下带；点击穿透到当天明细
+    // 悬停列同时列出两链；点击年/月下钻，点击日打开明细。
     days.forEach((d, i) => {
+      const title = d.title || d.day;
       const hit = el("rect", { x: ml + band * i, y: mt, width: band, height: ph, fill: "transparent" }, svg);
-      if (d.req) hit.style.cursor = "pointer";
-      bindTip(hit, `<b>${esc(d.day)}</b>${d.partial ? " · 数据不完整" : ""}<br>CC Switch <b>${fmtMoney(d.cost)}</b> · 网关 <b>${fmtCredit(d.credit)}</b><br>${fmtInt(d.req)} 次`);
-      if (d.req) hit.addEventListener("click", () => selectDay(selRange && selRange[0] === d.day && selRange[1] === d.day ? "" : d.day));
+      bindTip(hit, `<b>${esc(title)}</b>${d.partial ? " · 数据不完整" : ""}<br>CC Switch <b>${fmtMoney(d.cost)}</b> · 网关 <b>${fmtCredit(d.credit)}</b><br>${fmtInt(d.req)} 次`);
+      if (!d.req) return;
+      const activate = () => opts.onSelect ? opts.onSelect(d) : selectDay(selRange && selRange[0] === d.day && selRange[1] === d.day ? "" : d.day);
+      hit.style.cursor = "pointer";
+      hit.setAttribute("tabindex", "0");
+      hit.setAttribute("role", "button");
+      hit.setAttribute("aria-label", `${title}，${d.req} 次，打开明细`);
+      hit.addEventListener("click", activate);
+      hit.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        ev.preventDefault(); activate();
+      });
     });
   }
   // 通用堆叠柱带：按链取各自的 parts 数组与单位
@@ -157,15 +255,19 @@
         el("text", { x: x + bw / 2, y: mt + ph + 14, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg).textContent = d.label;
     });
   }
-  // 图1: 每日成本双带 + 请求线（上带右轴）+ 两条 MA7 虚线；点击柱穿透
+  // 图1: 年 → 月 → 日穿透；年/月聚合日数据，日视图保留 MA7，选区联动下方明细。
   function renderDaily() {
-    const usd = hasUsd(), credits = hasCredits();
+    renderDrillNav();
+    const usd = hasUsd(), credits = hasCredits(), days = mainPeriods();
+    const daily = drill.level === "day";
     $("#dailyUsdLabel").hidden = $("#chDaily").hidden = !usd;
     $("#dailyCreditLabel").hidden = $("#chDailyG").hidden = !credits;
-    if (usd) drawDailyBand("#chDaily", "cost", fmtMoney, ACC, { reqLine: true, maKey: "ma7", name: "CC Switch" });
-    if (credits) drawDailyBand("#chDailyG", "credit", fmtCredit, C4, { reqLine: !usd, maKey: "ma7g", name: "网关" });
+    if (usd) drawDailyBand("#chDaily", "cost", fmtMoney, ACC,
+      { days, reqLine: true, maKey: daily ? "ma7" : null, name: "CC Switch", onSelect: openPeriod });
+    if (credits) drawDailyBand("#chDailyG", "credit", fmtCredit, C4,
+      { days, reqLine: !usd, maKey: daily ? "ma7g" : null, name: "网关", onSelect: openPeriod });
   }
-  // ---- 穿透：当天分时段柱 + 按模型明细表（数据来自快照 day_detail） ----
+  // ---- 穿透：选区分时段柱 + 按模型明细表（数据来自快照 day_detail） ----
   const WD_ZH = ["日", "一", "二", "三", "四", "五", "六"];
   function selectRange(s, e) {
     selRange = e ? [s, e] : null;
@@ -244,8 +346,8 @@
     const oneDay = s === e;
     const dt = new Date(s + "T12:00:00+08:00");
     $("#detailTitle").textContent = oneDay
-      ? `${s.slice(5)}（周${WD_ZH[dt.getUTCDay()]}）分时段与模型明细 · 北京时间`
-      : `${s.slice(5)} ~ ${e.slice(5)} 分时段与模型明细 · 北京时间`;
+      ? `${s}（周${WD_ZH[dt.getUTCDay()]}）分时段与模型明细 · 北京时间`
+      : `${s} ~ ${e} 分时段与模型明细 · 北京时间`;
     $("#detailSub").textContent = oneDay ? "这份快照没有当日明细，请刷新数据。" : "这份快照没有所选区间的明细，请刷新数据。";
     const usd = Boolean(det?.models?.codex?.length);
     const credits = Boolean(det?.models?.gateway?.length);
@@ -324,26 +426,85 @@
   }
   // 图4: 星期×时段热力图（颜色=请求次数，两链成本单位不同不能混着上色；rows=[次数,美元,点数]）
   function renderHeat() {
-    const rows = D.wh, H = 30 + rows.length * 26;
-    const f = frame("#chHeat", H), { svg, ml, mt, pw, ph } = f;
+    const rows = D.wh, rowH = 26, top = 22, legendH = 58, totalW = 46;
+    // 统计期间: 行 = 星期几, 聚合自 days 覆盖的日期; ≤7 天时每星期几至多出现一次, 行标直接带日期
+    const days = D.days || [], N = days.length;
+    const cn = (ds) => `${+ds.slice(5, 7)}月${+ds.slice(8, 10)}日`;
+    const rangeCn = N ? `${cn(days[0].day)}–${cn(days[N - 1].day)}` : "";
+    const wdDate = {};
+    days.forEach((d) => {
+      const dt = d.day, wd = new Date(Date.UTC(+dt.slice(0, 4), +dt.slice(5, 7) - 1, +dt.slice(8, 10))).getUTCDay();
+      if (!(wd in wdDate)) wdDate[wd] = dt.slice(5).replace("-", "/");
+    });
+    const showDates = N > 0 && N <= 7, WDN = [1, 2, 3, 4, 5, 6, 0]; // wh 行序 = 周一..周日 → getDay 值
+    const box = $("#chHeat"); box.textContent = "";
+    const w = Math.max(box.clientWidth || 0, 320), H = top + rows.length * rowH + legendH;
+    const svg = el("svg", { viewBox: `0 0 ${w} ${H}`, height: H }, box);
+    const ml = showDates ? 96 : 44, mr = 10, pw = w - ml - mr, gw = pw - totalW;
+    const cw = gw / 24, ch = rowH;
     const cells = rows.flatMap((r) => r.rows[0]);
     const maxV = Math.max(...cells, 0.01);
-    const cw = pw / 24, ch = ph / rows.length;
+    const totReq = cells.reduce((a, b) => a + b, 0);
+    const hh = (n) => String(n).padStart(2, "0");
+    const tipHtml = (wd, hi, v, usd, cred) =>
+      `<b>${esc(wd)} ${hh(hi)}:00–${hh(hi)}:59</b>${showDates ? "" : `（统计 ${rangeCn} 期间所有该星期几）`}<br>请求 <b>${fmtInt(v)}</b> 次${totReq > 0 ? ` · 占全程 <b>${((v / totReq) * 100).toFixed(1)}%</b>` : ""}<br>CC Switch ${fmtMoney(usd)} · 网关 ${fmtCredit(cred)}`;
+    // 顶部小时刻度(每2小时) + 右侧合计列表头
     for (let h = 0; h < 24; h += 2)
-      el("text", { x: ml + cw * h + cw / 2, y: mt - 2, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg)
-        .textContent = String(h).padStart(2, "0");
+      el("text", { x: ml + cw * h + cw / 2, y: 8, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg)
+        .textContent = hh(h);
+    el("text", { x: ml + gw + totalW / 2, y: 8, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg).textContent = "合计";
+    // 图例渐变 (0 → 全程最大格)
+    const grad = el("linearGradient", { id: "heatGrad", x1: 0, y1: 0, x2: 1, y2: 0 }, el("defs", {}, svg));
+    el("stop", { offset: "0", "stop-color": ACC, "stop-opacity": 0.1 }, grad);
+    el("stop", { offset: "1", "stop-color": ACC, "stop-opacity": 1 }, grad);
     rows.forEach((r, ri) => {
-      const y = mt + ch * ri;
-      el("text", { x: ml - 8, y: y + ch / 2 + 4, "text-anchor": "end", "font-size": 11, fill: MUTED }, svg).textContent = r.wd;
+      const y = top + ch * ri;
+      const lbl = r.wd + (showDates && wdDate[WDN[ri]] ? " " + wdDate[WDN[ri]] : "");
+      r.lbl = lbl;
+      const dayReq = r.rows[0].reduce((a, b) => a + b, 0);
+      const dayUsd = r.rows[1].reduce((a, b) => a + b, 0);
+      const dayCred = r.rows[2].reduce((a, b) => a + b, 0);
+      el("text", { x: ml - 8, y: y + ch / 2 + 4, "text-anchor": "end", "font-size": 11, fill: MUTED }, svg).textContent = lbl;
       r.rows[0].forEach((v, hi) => {
         const t = v / maxV;
         const c = el("rect", { x: ml + cw * hi + 1, y: y + 1.5, width: cw - 2, height: ch - 3,
                                fill: ACC, rx: 2.5, "fill-opacity": v > 0 ? 0.1 + 0.9 * t : 0.05,
                                stroke: v > 0 ? "none" : GRID, "stroke-width": 0.5 }, svg);
-      bindTip(c, `<b>${esc(r.wd)} ${String(hi).padStart(2, "0")}:00–${String(hi).padStart(2, "0")}:59</b><br><b>${fmtInt(v)}</b> 次<br>CC Switch ${fmtMoney(r.rows[1][hi])} · 网关 ${fmtCredit(r.rows[2][hi])}`);
+        if (v > 0 && cw >= 22) // 格子够宽才画数字; 深色格用白字
+          el("text", { x: ml + cw * hi + cw / 2, y: y + ch / 2 + 3.5, "text-anchor": "middle", "font-size": 9, "font-weight": 600,
+                       fill: t > 0.55 ? "#fff" : FG }, svg)
+            .textContent = v >= 1000 ? (v / 1000).toFixed(1).replace(/\.0$/, "") + "k" : v;
+        bindTip(c, tipHtml(lbl, hi, v, r.rows[1][hi], r.rows[2][hi]));
       });
+      el("text", { x: ml + gw + totalW / 2, y: y + ch / 2 + 4, "text-anchor": "middle", "font-size": 11, "font-weight": 600, fill: FG }, svg)
+        .textContent = fmtInt(dayReq);
+      bindTip(el("rect", { x: ml + gw + 2, y, width: totalW - 4, height: ch, fill: "transparent" }, svg),
+        `<b>${esc(lbl)} 全天合计(全程)</b>${showDates ? "" : ` · 统计 ${rangeCn}`}<br><b>${fmtInt(dayReq)}</b> 次${totReq > 0 ? ` · 占全程 <b>${((dayReq / totReq) * 100).toFixed(1)}%</b>` : ""}<br>CC Switch ${fmtMoney(dayUsd)} · 网关 ${fmtCredit(dayCred)}`);
     });
-    el("line", { x1: ml, x2: ml + pw, y1: mt + ph, y2: mt + ph, stroke: GRID, "stroke-width": 1 }, svg);
+    // 最忙格子白框描边 (前景色, 深色块上可见)
+    const pk = maxV > 0.01 ? cells.indexOf(maxV) : -1;
+    if (pk >= 0) {
+      const pr = rows[Math.floor(pk / 24)], phi = pk % 24;
+      bindTip(el("rect", { x: ml + cw * phi + 1, y: top + ch * Math.floor(pk / 24) + 1.5, width: cw - 2, height: ch - 3,
+                           fill: "none", stroke: FG, "stroke-width": 1.2, rx: 2.5 }, svg),
+        tipHtml(pr.lbl, phi, maxV, pr.rows[1][phi], pr.rows[2][phi]));
+    }
+    el("line", { x1: ml + gw + 1, x2: ml + gw + 1, y1: top, y2: top + rows.length * ch, stroke: GRID, "stroke-width": 1 }, svg);
+    // 底部颜色图例 + 统计期间 + 读图说明 (明确星期行聚合自哪段日期)
+    const ly = top + rows.length * ch + 10, lw = 160;
+    el("rect", { x: ml, y: ly, width: lw, height: 9, fill: "url(#heatGrad)", rx: 2 }, svg);
+    el("text", { x: ml, y: ly + 20, "font-size": 10, fill: MUTED }, svg).textContent = "0 次";
+    el("text", { x: ml + lw / 2, y: ly + 20, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg)
+      .textContent = "约" + fmtInt(Math.round(maxV / 2)) + " 次";
+    el("text", { x: ml + lw, y: ly + 20, "text-anchor": "end", "font-size": 10, fill: MUTED }, svg)
+      .textContent = "最深 " + fmtInt(Math.round(maxV)) + " 次";
+    el("text", { x: ml, y: ly + 36, "font-size": 10, fill: FG }, svg)
+      .textContent = N ? `统计期间 ${rangeCn}${N > 7 ? `（共 ${N} 天，每行 = 期间内该星期几合计）` : `（共 ${N} 天）`}` : "暂无数据";
+    el("text", { x: ml, y: ly + 50, "font-size": 10, fill: MUTED }, svg)
+      .textContent = "每列 = 1 小时 · 空格 = 0 次 · 白框 = 最忙时段" + (showDates ? " · 行尾日期 = 该星期几当天" : "");
+    const sub = $("#heatSub");
+    if (sub && rangeCn)
+      sub.textContent = `统计期间 ${rangeCn}${N > 7 ? `（共 ${N} 天，每行 = 期间内该星期几合计）` : `（共 ${N} 天）`}；每格 = 星期几 × 小时（北京时间），颜色越深次数越多，白框 = 最忙时段；悬停看该格占比与两种成本，右侧为当天合计`;
   }
   // 图5: 缓存命中率（两链合并）
   function renderCache() {
@@ -401,6 +562,11 @@
         D = doc.payload;
         const days = D.days.filter(day => day.req).map(day => day.day).sort();
         for (const inp of [startInput, endInput]) { inp.min = days[0] || ""; inp.max = days[days.length - 1] || ""; }
+        const drillPrefix = drill.level === "month" ? drill.year : drill.level === "day" ? drill.month : "";
+        if (drillPrefix && !days.some(day => day.startsWith(drillPrefix))) {
+          drill = { level: "year", year: "", month: "" };
+          selRange = null;
+        }
         if (selRange && !(selRange[0] >= days[0] && selRange[1] <= days[days.length - 1])) selRange = null; // 区间端点已不在快照内则收起
         if (selRange) { startInput.value = selRange[0]; endInput.value = selRange[1]; }
         else { startInput.value = endInput.value = ""; }

@@ -79,7 +79,7 @@ def main() -> None:
         test_env = os.environ.copy()
         test_env.update({"GOTOOLCHAIN": "local", "CGO_ENABLED": "0"})
         print("Running check-in, scheduling and inference resilience tests")
-        sh([str(go_cmd), "test", "-run", r"Checkin|CheckIn|ExpireFirst|EarliestQuotaEnd|ChatStreamRetry|StreamResilien|StreamTimeout|IdleReadCloser|NetworkError|UpstreamRetries|RateLimit|Reserve|Pin|StreamChat.*Tool|ResolvedModel", "."], cwd=src, env=test_env)
+        sh([str(go_cmd), "test", "-run", r"Checkin|CheckIn|ExpireFirst|EarliestQuotaEnd|ChatStreamRetry|StreamResilien|StreamTimeout|IdleReadCloser|NetworkError|UpstreamRetries|RateLimit|Reserve|Pin|Order|StreamChat.*Tool|ResolvedModel", "."], cwd=src, env=test_env)
 
         build_env = os.environ.copy()
         build_env.update({"GOTOOLCHAIN": "local", "CGO_ENABLED": "0",

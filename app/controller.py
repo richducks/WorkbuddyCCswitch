@@ -250,6 +250,8 @@ class Controller:
         self.reserves_path = ROOT / "reserve.json"
         self._pins_lock = threading.Lock()
         self.pins_path = ROOT / "pins.json"
+        self._orders_lock = threading.Lock()
+        self.orders_path = ROOT / "order.json"
         self.provider_registry = ProviderRegistry(WEB_DATA / "providers.json")
         snapshot_override = os.environ.get("WB_USAGE_SNAPSHOT")
         self.usage_path = Path(snapshot_override) if snapshot_override else WEB_DATA / "usage_console_snapshot.json"
@@ -335,6 +337,43 @@ class Controller:
                 data.pop(filename, None)
             atomic(self.pins_path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
 
+    def orders(self) -> dict[str, int]:
+        """手动序号：文件名 → 表格顺序（1 起）。网关用它决定置顶组内及同到期时的先后。"""
+        try:
+            data = json.loads(private_read(self.orders_path))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {name: seq for name, seq in data.items()
+                if isinstance(name, str) and isinstance(seq, int) and not isinstance(seq, bool) and seq >= 1}
+
+    def set_order(self, files: list) -> None:
+        """保存拖动后的完整账号顺序（表格自上而下）。
+
+        置顶账号的相对顺序回写 pins.json（网关按 rank 消耗置顶组），全表顺序写入
+        order.json：置顶组内、未置顶组内到期相同或未知时按此先后消耗。
+        """
+        if not isinstance(files, list) or not files:
+            raise ValueError("请提供完整的账号顺序")
+        ordered: list[str] = []
+        for item in files:
+            if not isinstance(item, str) or not FILE_RE.match(item):
+                raise ValueError("文件名无效")
+            if item not in ordered:
+                ordered.append(item)
+        with self._pins_lock, self._orders_lock:
+            pins = self.pins()
+            pinned_ordered = [name for name in ordered if name in pins]
+            # 已置顶但不在请求里的账号（异常场景）按原顺序排在置顶组末尾，避免 rank 冲突。
+            leftover = sorted(set(pins) - set(pinned_ordered), key=lambda f: pins[f])
+            for rank, name in enumerate(pinned_ordered + leftover, 1):
+                pins[name] = rank
+            atomic(self.pins_path, json.dumps(pins, ensure_ascii=False).encode("utf-8"))
+            atomic(self.orders_path,
+                   json.dumps({name: seq for seq, name in enumerate(ordered, 1)},
+                              ensure_ascii=False).encode("utf-8"))
+
     def alias(self, filename: str, index: int) -> str:
         return self.labels().get(filename) or f"账号 {index} · {filename}"
 
@@ -358,6 +397,7 @@ class Controller:
         labels = self.labels()
         reserves = self.reserves()
         pins = self.pins()
+        orders = self.orders()
         by_file = {}
         for a in doc.get("accounts") or []:
             name = Path(a.get("path") or "").name
@@ -396,6 +436,7 @@ class Controller:
                 "checkinOnly": checkin_only,
                 "autoCheckinEnabled": auto_enabled,
                 "pinRank": pins.get(name, 0),
+                "seq": orders.get(name, 0),
                 "label": labels.get(name) or f"账号 {i} · {name}",
                 "loaded": a is not None,
                 "edition": a.get("edition") if a else None,

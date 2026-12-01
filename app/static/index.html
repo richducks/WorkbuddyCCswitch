@@ -44,7 +44,7 @@
   button.primary { background: rgba(88,166,255,.12); border-color: var(--accent); color: var(--accent); font-weight: 600; }
   button.danger:hover { border-color: var(--bad); color: var(--bad); }
   button.sm { padding: 4px 9px; font-size: 12px; }
-  .reserveInput { width: 80px; padding: 2px 6px; font: inherit; font-size: 12px; color: var(--fg);
+  .reserveInput { width: 64px; padding: 2px 6px; font: inherit; font-size: 12px; color: var(--fg);
                   background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; }
   .reserveInput:focus { outline: none; border-color: var(--accent); }
   .reserveInput:disabled { opacity: .45; }
@@ -56,12 +56,24 @@
        border-bottom: 1px solid var(--border); padding: 8px 10px; white-space: nowrap; }
   td { border-bottom: 1px solid var(--border); padding: 11px 10px; vertical-align: middle; }
   #acctCard td, #checkinOnlyCard td { vertical-align: top; }
-  #acctCard { --account-title-height: 46px; }
-  #acctCard > h2 { position: sticky; top: 0; z-index: 3; background: var(--panel);
-                   min-height: var(--account-title-height); line-height: 24px; padding: 8px 0 14px; margin: -8px 0 0; }
-  .account-actions { display: flex; flex-direction: column; gap: 6px; width: max-content; max-width: 100%; }
+  #acctCard { --account-title-height: 50px; }
+  /* 标题与操作栏合并为一个粘性头部：长表格滚动时按钮随标题保持可见，
+     --account-title-height 需与头部实际高度一致（表头 sticky top 引用该值） */
+  .acctHead { position: sticky; top: 0; z-index: 3; background: var(--panel);
+              display: flex; align-items: center; flex-wrap: wrap; gap: 2px 16px;
+              min-height: var(--account-title-height); padding: 8px 0 6px; margin: 0; }
+  .acctHead h2 { margin: 0; line-height: 24px; flex: 0 1 auto; }
+  .acctHead .acctBarTop { margin-top: 0; flex: 1; }
+  .account-actions { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 4px; width: max-content; }
+  .account-actions .sm { padding-inline: 7px; }
+  .account-table td { padding-block: 6px; }
   .account-auto-checkin { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 28px; }
-  .acctNameCell { overflow-wrap: anywhere; }
+  .acctNameCell { overflow-wrap: anywhere; min-width: 76px; }
+  td.seqCell { width: 36px; min-width: 36px; text-align: center; color: var(--muted); white-space: nowrap; user-select: none; }
+  td.seqCell[draggable="true"] { cursor: grab; }
+  td.seqCell[draggable="true"]:active { cursor: grabbing; }
+  tr.dragging td { opacity: 0.45; }
+  tr.dropTarget td { box-shadow: inset 0 2px 0 var(--accent); }
   button.account-name { max-width: 100%; padding: 0; border: 0; background: transparent;
                         font-size: inherit; text-align: left; overflow-wrap: anywhere; }
   button.account-name:hover { text-decoration: underline; }
@@ -79,9 +91,15 @@
   .badge.mute { color: var(--muted); background: rgba(139,148,158,.10); }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .quota { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .credit-details { margin-top: 4px; color: var(--muted); font-size: 12px; }
-  .credit-details summary { cursor: pointer; }
+  .credit-details { display: inline; margin-left: 8px; color: var(--muted); font-size: 12px; }
+  div.credit-details { white-space: nowrap; }
+  .credit-details summary { cursor: pointer; display: inline; list-style: none; }
+  .credit-details summary::before { content: '▸ '; }
+  .credit-details[open] { display: block; margin-left: 0; }
+  .credit-details[open] summary { display: block; }
+  .credit-details[open] summary::before { content: '▾ '; }
   .credit-details ul { padding-inline-start: 16px; margin: 6px 0 0; }
+  .credit-details[open] ul { max-height: 210px; overflow-y: auto; }
   .credit-details li + li { margin-top: 5px; }
   .credit-details strong { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
   .hint { color: var(--muted); font-size: 12px; margin-top: 10px; line-height: 1.6; max-width: 70ch; }
@@ -104,7 +122,7 @@
   .banner.bad { border-color: rgba(248,81,73,.45); background: rgba(248,81,73,.10); }
   .banner[hidden] { display: none; }
   .banner .b-num { font-weight: 700; font-variant-numeric: tabular-nums; }
-  .expiry { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 3px; }
+  .expiry { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 6px; }
   .expiry.close { color: var(--warn); font-weight: 600; }
   .expiry.past { color: var(--bad); font-weight: 600; }
   .toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; z-index: 50;
@@ -134,6 +152,11 @@
   .usage-date { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 6px; }
   .usage-date select, .usage-date input[type="date"] { max-width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--border);
                        border-radius: 7px; background: var(--panel); color: var(--fg); font: inherit; }
+  .usage-drill { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 8px 0 2px; font-size: 12px; }
+  .usage-drill button { min-height: 30px; padding: 2px 5px; border: 0; background: transparent; color: var(--accent); font: inherit; }
+  .usage-drill button:hover { text-decoration: underline; }
+  .usage-drill .current { color: var(--fg); font-weight: 600; }
+  .usage-drill .sep { color: var(--muted); }
   .usage-kpi { flex: 1 1 130px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; }
   .usage-kpi .v { font-size: 20px; font-weight: 600; }
   .usage-kpi .k { font-size: 11px; color: var(--muted); margin-top: 2px; }
@@ -190,7 +213,7 @@
     #acctCard .account-table { overflow: visible; }
     #acctCard thead { position: sticky; top: var(--account-title-height); z-index: 2; background: var(--panel);
                      box-shadow: inset 0 -1px var(--border); }
-    #acctCard :is(th, td) { padding-inline: 6px; }
+    #acctCard :is(th, td) { padding-inline: 4px; }
     #acctCard td { overflow-wrap: anywhere; }
     #acctCard .quota { white-space: normal; }
   }
@@ -286,30 +309,34 @@
       </form>
     </section>
     <section class="card wide" id="acctCard">
-      <h2>WorkBuddy 微信账号池 <span class="n" id="acctCount"></span><span class="n" id="acctPool"></span></h2>
+      <div class="acctHead">
+        <h2>WorkBuddy 微信账号池 <span class="n" id="acctCount"></span><span class="n" id="acctPool"></span></h2>
+        <div class="bar acctBarTop">
+          <button class="primary" id="addBtn">＋ 添加微信账号</button>
+          <button class="primary" id="checkinAllBtn" disabled>一键签到</button>
+          <button id="toggleListBtn" aria-expanded="true">隐藏列表</button>
+          <span class="spacer"></span>
+          <button id="refreshBtn">刷新状态</button>
+        </div>
+      </div>
       <p class="hint" id="firstAccountHint" hidden>先扫码接入一个 WorkBuddy 账号，再到「Hermes 对接」复制客户端配置。</p>
       <div class="banner" id="expiryBar" hidden>
         <span>积分到期预警</span>
         <span id="expiryText"></span>
       </div>
-      <div class="table-wrap account-table">
+      <div class="table-wrap account-table" id="acctTableWrap">
       <table>
         <thead><tr>
+          <th class="seqTh" title="拖动序号调整消耗顺序：置顶账号按序号优先；未置顶账号按最早到期批次优先，序号仅在到期相同时决定先后">序号</th>
           <th>账号</th><th>来源 / 状态</th><th>额度（积分）</th><th>保留积分</th><th>今日签到</th><th>自动签到</th><th>置顶</th><th>操作</th>
         </tr></thead>
-        <tbody id="acctBody"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
+        <tbody id="acctBody"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
       </table>
-      </div>
-      <div class="bar">
-        <button class="primary" id="addBtn">＋ 添加微信账号</button>
-        <button class="primary" id="checkinAllBtn" disabled>一键签到</button>
-        <span class="spacer"></span>
-        <button id="refreshBtn">刷新状态</button>
       </div>
       <div class="hint">按账号勾选自动签到。北京时间 08:00–09:30 随机签到，失败在 09:30–10:00 重试。取消勾选不影响手动签到。</div>
       <details class="json-fold hint">
         <summary>积分获取与使用</summary>
-        <p>同等条件下，置顶账号优先；未置顶账号优先使用有余额且更早到期的积分批次所在账号。剩余积分低于保留值时会跳过该账号，填 0 则不保留。实际扣减批次由 WorkBuddy 决定。</p>
+        <p>同等条件下，置顶账号优先，置顶之间按序号（拖动「序号」格可调整）消耗；未置顶账号优先使用有余额且更早到期的积分批次所在账号，到期相同或未知时按序号先后。剩余积分低于保留值时会跳过该账号，填 0 则不保留。实际扣减批次由 WorkBuddy 决定。</p>
         <p>「今日签到」显示签到奖励状态。开启自动签到后，错过计划且官方确认未领取时会自动补领。</p>
         <p>其他积分请用同一账号在 WorkBuddy 头像菜单打开「Buddy 加油站」「去邀约」或「成长计划」。任务奖励以官方页面标注的积分为准，能量不是可用积分。</p>
         <p>
@@ -402,9 +429,10 @@
       <p class="hint" id="usageUnavailable" role="status" hidden></p>
       <div id="usageBody" hidden>
         <div class="usage-kpis" id="usageKpis"></div>
-        <div class="usage-block"><h3>每日成本与请求量</h3>
-          <div class="usage-sub">橙线：请求次数 · 虚线：7 日平均 · 浅色柱：数据可能不完整</div>
-          <label class="usage-date">日期区间 <input type="date" id="usageStart" aria-controls="usageDetail"> – <input type="date" id="usageEnd" aria-controls="usageDetail"></label>
+        <div class="usage-block"><h3 id="dailyTitle">年度成本与请求量</h3>
+          <div class="usage-sub" id="dailySub">点击年份进入月份；橙线为请求次数</div>
+          <nav class="usage-drill" id="usageDrill" aria-label="年、月、日穿透导航"></nav>
+          <label class="usage-date">明细日期区间 <input type="date" id="usageStart" aria-controls="usageDetail"> – <input type="date" id="usageEnd" aria-controls="usageDetail"></label>
           <div class="usage-detail-cap" id="dailyUsdLabel">CC Switch（美元）</div>
           <div class="usage-chart" id="chDaily"></div>
           <div class="usage-detail-cap" id="dailyCreditLabel">WorkBuddy 网关（点数）</div>
@@ -435,7 +463,7 @@
           <div class="usage-chart" id="chHour"></div>
           <div class="usage-chart" id="chHourG"></div></div>
         <div class="usage-block"><h3>星期 × 时段热力图</h3>
-          <div class="usage-sub">颜色越深，请求越多</div>
+          <div class="usage-sub" id="heatSub">每格 = 星期几 × 小时（北京时间），如「周三 14:00–14:59」的请求次数（两链合计）；颜色越深次数越多，空格 = 0 次，白框 = 最忙时段；悬停看该格次数占比与两种成本，右侧为当天合计</div>
           <div class="usage-chart" id="chHeat"></div></div>
         <div class="usage-block"><h3>缓存命中率（按天）</h3>
           <div class="usage-sub">缓存读取占全部输入 Token 的比例</div>
@@ -570,6 +598,12 @@ function fmtTime(v) {
   const d = new Date(v < 1e12 ? v * 1000 : v);  // 兼容秒 / 毫秒时间戳
   return d.toLocaleString('zh-CN', {hour12:false, timeZone:'Asia/Shanghai'});
 }
+// 行内备注用紧凑时间（去年份与秒），避免长文本把行高撑高
+function fmtTimeShort(v) {
+  if (!v) return '—';
+  const d = new Date(v < 1e12 ? v * 1000 : v);
+  return d.toLocaleString('zh-CN', {hour12:false, timeZone:'Asia/Shanghai', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
+}
 function fmtExpire(v) {
   const n = Number(v);
   if (!v || !isFinite(n) || n <= 0) return null;  // 0 = 未知（无带截止时间的权益）
@@ -611,9 +645,9 @@ function expiryNote(a) {
   if (typeof days === 'number' && days < 0) cls += ' past';
   else if (typeof days === 'number' && days <= 3) cls += ' close';
   const text = typeof days === 'number'
-    ? `积分到期 ${fmtTime(a.expireAt)}${days < 0 ? '（已过期）' : `（剩 ${days} 天）`}`
-    : `积分到期 ${fmtTime(a.expireAt)}`;
-  return `<div class="${cls}">${esc(text)}</div>`;
+    ? `到期 ${fmtTime(a.expireAt)}${days < 0 ? '（已过期）' : `（剩 ${days} 天）`}`
+    : `到期 ${fmtTime(a.expireAt)}`;
+  return `<span class="${cls}">${esc(text)}</span>`;
 }
 function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccounts) {
   $(`#${id}Count`).textContent = `共 ${accounts.length} 个`;
@@ -625,12 +659,15 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
   const body = $(`#${id}Body`);
   if (!accounts.length) {
     const hint = id === 'checkinOnly' && canManageAccounts ? '可扫码添加，或从微信账号池移入。' : '';
-    body.innerHTML = `<tr><td colspan="${id === 'acct' ? 8 : 6}" class="empty">尚无已接入账号。${hint}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="${id === 'acct' ? 9 : 6}" class="empty">尚无已接入账号。${hint}</td></tr>`;
     return;
   }
-  if (id === 'acct') accounts = [...accounts].sort((a, b) => (a.pinRank || Infinity) - (b.pinRank || Infinity));
+  if (id === 'acct') accounts = [...accounts].sort((a, b) =>
+    ((a.pinRank || Infinity) - (b.pinRank || Infinity))
+    || ((a.seq || Infinity) - (b.seq || Infinity))
+    || String(a.file || '').localeCompare(String(b.file || '')));
   const expandedCredits = new Set(Array.from(body.querySelectorAll('.credit-details[open]'), d => d.dataset.file));
-  body.innerHTML = accounts.map((a) => {
+  body.innerHTML = accounts.map((a, i) => {
     const q = a.quota;
     const file = esc(a.file);
     const batches = Array.isArray(q?.batches) ? q.batches : [];
@@ -656,21 +693,25 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
     const extra = c.attempts ? ` · ${esc(c.attempts)} 次` : '';
     const chk = badge(c.status, c.label + extra);
     const g = a.growth;
-    let growthLine = '';
-    if (g && g.active) {
-      const streak = g.streakDays ? ` · 连签 ${g.streakDays} 天` : '';
-      if (g.checkedIn) {
-        growthLine = `<div class="file" style="margin-top:3px">成长值：已领${g.todayCredit ? ` ${fmtQuota(g.todayCredit)} 积分` : ''}${streak}</div>`;
-      } else if (g.todayCredit) {
-        growthLine = `<div class="file" style="margin-top:3px">成长值：<span style="color:var(--accent)">待领 ${fmtQuota(g.todayCredit)} 积分</span>${streak}${g.isStreakDay ? ' · 宝箱日' : ''}</div>`;
-      }
-    }
     const label = esc(a.label);
     const autoEnabled = a.autoCheckinEnabled ?? autoDefault;
     const pinned = a.pinRank >= 1;
+    // 次要信息（成长值/计划/最近时间）合并成一行，避免单元格内多行堆叠把行高撑高
+    const notes = [];
+    if (g && g.active) {
+      const streak = g.streakDays ? ` · 连签 ${g.streakDays} 天` : '';
+      if (g.checkedIn) {
+        notes.push(`成长值：已领${g.todayCredit ? ` ${fmtQuota(g.todayCredit)} 积分` : ''}${streak}`);
+      } else if (g.todayCredit) {
+        notes.push(`成长值：<span style="color:var(--accent)">待领 ${fmtQuota(g.todayCredit)} 积分</span>${streak}${g.isStreakDay ? ' · 宝箱日' : ''}`);
+      }
+    }
+    if (autoEnabled && c.nextAt) notes.push(`计划${c.status === 'failed' ? '重试' : '签到'} ${fmtTimeShort(c.nextAt)}`);
+    if (c.lastAt) notes.push(`${c.status === 'success' ? '签到' : '尝试'} ${fmtTimeShort(c.lastAt)}`);
+    const noteLine = notes.length ? `<div class="file">${notes.join(' · ')}</div>` : '';
     const name = canManageAccounts
       ? `<button type="button" class="account-name renameBtn" data-file="${file}" title="点击修改名称">${label}</button>`
-      : `<div>${label}</div>`;
+      : `<span>${label}</span>`;
     const pinCell = a.checkinOnly ? '' : `<td data-label="置顶">
       <button type="button" class="pinBtn" data-file="${file}" aria-label="${label}的置顶" aria-pressed="${pinned}"
         title="${pinned ? '取消置顶，恢复常规消耗顺序' : '置顶后优先消耗该账号积分'}" ${canManageAccounts ? '' : 'disabled'}>
@@ -680,27 +721,77 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
         </svg>
       </button>
     </td>`;
-    return `<tr>
-      <td class="acctNameCell">${name}<div class="file">${file}</div></td>
-      <td><div>${source}</div><div class="file">${a.loaded ? '已加载' : '文件存在，待热加载'}</div></td>
+    const seqCell = id === 'acct' ? `<td class="seqCell" data-label="序号" draggable="${canManageAccounts}" data-file="${file}" title="${canManageAccounts ? '拖动调整消耗顺序' : ''}">${i + 1}</td>` : '';
+    return `<tr${id === 'acct' ? ` data-pinned="${pinned ? 1 : 0}"` : ''}>
+      ${seqCell}
+      <td class="acctNameCell">${name}<span class="file"> ${file}</span></td>
+      <td>${source}<span class="file"> · ${a.loaded ? '已加载' : '待热加载'}</span></td>
       <td data-label="额度（积分）">${quota}${expiryNote(a)}</td>
       ${reserveCell}
-      <td data-label="今日签到">${chk}${growthLine}
-        ${autoEnabled && c.nextAt ? `<div class="file" style="margin-top:3px">计划${c.status === 'failed' ? '重试' : '签到'}：${fmtTime(c.nextAt)}</div>` : ''}
-        ${c.lastAt ? `<div class="file" style="margin-top:3px">${c.status === 'success' ? '签到时间' : '最近尝试'}：${fmtTime(c.lastAt)}</div>` : ''}
-      </td>
+      <td data-label="今日签到">${chk}${noteLine}</td>
       <td data-label="自动签到">
         <label class="account-auto-checkin"><input type="checkbox" class="autoCheckinInput" aria-label="${label}的自动签到"
           data-file="${file}" ${autoEnabled ? 'checked' : ''} ${!canChangeAuto || autoSettingsBusy.has(a.file) ? 'disabled' : ''}></label>
       </td>
       ${pinCell}
       <td class="acctActionsCell"><div class="account-actions">
-        ${a.checkinOnly ? '' : `<button class="sm manualCheckinBtn" data-file="${esc(a.file)}" ${a.manualEligible && !checkinBusy?'':'disabled'} title="${a.manualEligible?'立即签到，无需重启网关':'当前状态不可手动签到'}">${c.status === 'missed' ? '补签' : '手动签到'}</button>`}
-        <button class="sm moveAccountBtn" data-file="${esc(a.file)}" data-label="${label}" data-checkin-only="${!a.checkinOnly}">${a.checkinOnly ? '移入微信账号池' : '移入代签到'}</button>
+        ${a.checkinOnly ? '' : `<button class="sm manualCheckinBtn" data-file="${esc(a.file)}" ${a.manualEligible && !checkinBusy?'':'disabled'} title="${a.manualEligible?'立即签到，无需重启网关':'当前状态不可手动签到'}">${c.status === 'missed' ? '补签' : '签到'}</button>`}
+        <button class="sm moveAccountBtn" data-file="${esc(a.file)}" data-label="${label}" data-checkin-only="${!a.checkinOnly}">${a.checkinOnly ? '移入微信账号池' : '代签到'}</button>
         <button class="sm danger removeBtn" data-file="${esc(a.file)}">移除</button>
       </div></td></tr>`;
   }).join('');
 }
+
+// 账号池拖动排序：拖「序号」格上下移动。置顶行只能在置顶行间排序，未置顶同理
+//（置顶始终优先消耗，跨组拖动没有意义）。保存为完整展示顺序：服务端把置顶账号
+// 的相对顺序回写 pins.json，全表顺序写入 order.json 供网关同到期时排先后。
+(() => {
+  const body = $('#acctBody');
+  if (!body) return;
+  let dragFile = null;
+  const clearMarks = () => body.querySelectorAll('tr.dragging, tr.dropTarget')
+    .forEach(tr => tr.classList.remove('dragging', 'dropTarget'));
+  body.addEventListener('dragstart', e => {
+    const cell = e.target.closest?.('.seqCell');
+    if (!cell || cell.getAttribute('draggable') !== 'true') return;
+    dragFile = cell.dataset.file;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragFile);
+    cell.closest('tr').classList.add('dragging');
+  });
+  body.addEventListener('dragend', () => { clearMarks(); dragFile = null; });
+  body.addEventListener('dragover', e => {
+    if (!dragFile) return;
+    const row = e.target.closest?.('tr');
+    if (!row || row.classList.contains('empty')) return;
+    const srcRow = body.querySelector('tr.dragging');
+    if (!srcRow || row === srcRow) return;
+    e.preventDefault();
+    const movable = row.dataset.pinned === srcRow.dataset.pinned;
+    e.dataTransfer.dropEffect = movable ? 'move' : 'none';
+    row.classList.toggle('dropTarget', movable);
+  });
+  body.addEventListener('drop', e => {
+    const row = e.target.closest?.('tr');
+    const srcRow = body.querySelector('tr.dragging');
+    if (!dragFile || !row || !srcRow || row === srcRow
+        || row.dataset.pinned !== srcRow.dataset.pinned) return;
+    e.preventDefault();
+    const files = Array.from(body.querySelectorAll('tr:not(.empty) .seqCell')).map(c => c.dataset.file);
+    const from = files.indexOf(dragFile);
+    let to = files.indexOf(row.querySelector('.seqCell').dataset.file);
+    // 指针落在目标行下半部时插到其后，符合常见列表拖放直觉。
+    const rect = row.getBoundingClientRect();
+    if (e.clientY > rect.top + rect.height / 2) to += 1;
+    files.splice(from, 1);
+    to -= to > from ? 1 : 0;
+    files.splice(to, 0, dragFile);
+    dragFile = null;
+    clearMarks();
+    post('/api/order', { files }).then(() => { toast('消耗顺序已保存'); load(); })
+      .catch(err => { toast(err.message, true); load(); });
+  });
+})();
 
 function render(d) {
   if (document.activeElement?.matches('.reserveInput, .renameEditor *')

@@ -31,16 +31,17 @@ index 10a2401..b4f86fe 100644
  		existing.ModelStates = nil
  		existing.fingerprint = fp
  		clearDisabledMarker(p)
-@@ -1410,7 +1411,7 @@ func nextAccountForModel(model string, attempted map[*Account]bool) (*Account, a
+@@ -1410,8 +1411,8 @@ func nextAccountForModel(model string, attempted map[*Account]bool) (*Account, a
  	now := time.Now()
  
  	// 置顶优先：同层级候选里 pins.json 置顶顺序最小者优先；置顶账号都不可用时，
 -	// 未置顶账号按原有策略选择（expireFirst 开启=额度到期最早优先，关闭=轮询距离）。
 +	// 未置顶账号按原有策略选择（expireFirst 开启=仍有余额的批次到期优先，关闭=轮询距离）。
+ 	// 同置顶状态、同到期（或到期未知）时按 order.json 手动序号（控制台拖动）排先后。
  	pick := func(siteFilter func(string) bool) (*Account, accountSelectionKind, bool) {
  		for _, wanted := range []accountSelectionKind{selectionFreeExhausted, selectionNormal, selectionProbeExhausted} {
  			bestIdx := -1
-@@ -1433,8 +1434,8 @@ func nextAccountForModel(model string, attempted map[*Account]bool) (*Account, a
+@@ -1433,10 +1434,10 @@ func nextAccountForModel(model string, attempted map[*Account]bool) (*Account, a
  					continue
  				}
  				cmpEnd := time.Time{}
@@ -49,8 +50,10 @@ index 10a2401..b4f86fe 100644
 +				if expireFirstEnabled() && wanted == selectionNormal {
 +					cmpEnd = earliestQuotaEnd(acc.CreditBatches.current(now), now)
  				}
- 				rank := pinRankFor(filepath.Base(acc.Path))
- 				if bestIdx < 0 || pinCandidateBetter(bestRank, bestDist, bestEnd, rank, i, cmpEnd) {
+ 				name := filepath.Base(acc.Path)
+ 				rank := pinRankFor(name)
+ 				dist := orderDistFor(name, i)
+ 				if bestIdx < 0 || pinCandidateBetter(bestRank, bestDist, bestEnd, rank, dist, cmpEnd) {
 @@ -2129,13 +2130,14 @@ func parseEnterpriseJSONNumber(raw json.RawMessage) (float64, error) {
  
  // applyQuotaObservation 写入额度并在余额恢复或不限量时解除模型额度阻断。
