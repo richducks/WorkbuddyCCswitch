@@ -24,8 +24,8 @@ index 045524a..9bee5ea 100644
 +	QuotaExpireAt int64 `json:"quotaExpireAt,omitempty"`
 +
 +	// 保留额度（积分数）：来自 ROOT/reserve.json；剩余积分低于该值的账号不参与调度。
-+	Reserve        float64                       `json:"reserve,omitempty"`
-+	ReserveBlocked bool                          `json:"reserveBlocked,omitempty"`
++	Reserve        float64 `json:"reserve,omitempty"`
++	ReserveBlocked bool    `json:"reserveBlocked,omitempty"`
  	ModelStates    map[string]modelStateSnapshot `json:"modelStates,omitempty"`
  	FreeModels     int                           `json:"freeModels,omitempty"` // 旧版快照兼容字段；账号表不再显示，不参与调度
  	ModelCooldowns int                           `json:"modelCooldowns,omitempty"`

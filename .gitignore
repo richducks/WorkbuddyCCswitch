@@ -24,3 +24,5 @@ __pycache__/
 /wb2api-panel/auths/
 /wb2api-panel/data/
 /wb2api-panel/logs/
+
+.coverage

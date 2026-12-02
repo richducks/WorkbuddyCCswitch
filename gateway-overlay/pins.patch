@@ -46,10 +46,10 @@ index a0ad0e7..10a2401 100644
  			if bestIdx >= 0 {
 @@ -2716,6 +2714,8 @@ type accountSnapshot struct {
  	// 保留额度（积分数）：来自 ROOT/reserve.json；剩余积分低于该值的账号不参与调度。
- 	Reserve        float64                       `json:"reserve,omitempty"`
- 	ReserveBlocked bool                          `json:"reserveBlocked,omitempty"`
+ 	Reserve        float64 `json:"reserve,omitempty"`
+ 	ReserveBlocked bool    `json:"reserveBlocked,omitempty"`
 +	// 置顶顺序：来自 ROOT/pins.json；0=未置顶，>=1 时数字越小越优先消耗。
-+	PinRank int `json:"pinRank,omitempty"`
++	PinRank        int                           `json:"pinRank,omitempty"`
  	ModelStates    map[string]modelStateSnapshot `json:"modelStates,omitempty"`
  	FreeModels     int                           `json:"freeModels,omitempty"` // 旧版快照兼容字段；账号表不再显示，不参与调度
  	ModelCooldowns int                           `json:"modelCooldowns,omitempty"`

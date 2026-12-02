@@ -1,0 +1,112 @@
+diff --git a/enterprise_account_test.go b/enterprise_account_test.go
+index 429e4dd..974cd02 100644
+--- a/enterprise_account_test.go
++++ b/enterprise_account_test.go
+@@ -61,6 +61,10 @@ func TestEnterpriseUsageSchemaValidation(t *testing.T) {
+ // 不只测「函数可选号」；验证修复后真正有正文返回，以及确实耗尽/14018仍被阻断。
+ func TestEnterpriseQuotaFullHTTPFlow(t *testing.T) {
+ 	isolatedGatewayConfig(t)
++	// overlay: Disable the reserve for this temporary fixture so zero allocated credit reaches quota-block classification.
++	if err := os.WriteFile(reserveJSONPath, []byte(`{"enterprise.json":0}`), 0o600); err != nil {
++		t.Fatal(err)
++	}
+ 	resetModelFilter()
+ 	t.Cleanup(resetModelFilter)
+ 	t.Cleanup(func() { _ = setModelAccountFilter(nil) })
+diff --git a/main_test.go b/main_test.go
+index 5947fac..33c14da 100644
+--- a/main_test.go
++++ b/main_test.go
+@@ -284,10 +284,12 @@ func TestNextAccountCooldownExpiry(t *testing.T) {
+ func TestNextAccountForModelPrefersKnownFreeExhausted(t *testing.T) {
+ 	accountMu.Lock()
+ 	accounts = []*Account{
+-		{Path: "empty-free.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaExhausted: true, ModelStates: map[string]*modelRuntimeState{
++		// overlay: QuotaRemaining lifted above defaultReserve (100) so the exhausted free account can compete.
++		{Path: "empty-free.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaExhausted: true, QuotaRemaining: defaultReserve + 1, ModelStates: map[string]*modelRuntimeState{
+ 			"free-model": {CostClass: modelCostFree},
+ 		}},
+-		{Path: "available.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaRemaining: 10},
++		// overlay: QuotaRemaining lifted above defaultReserve (100) so the normal account remains an eligible alternative.
++		{Path: "available.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaRemaining: defaultReserve + 1},
+ 	}
+ 	rrIndex = 0
+ 	accountMu.Unlock()
+@@ -304,7 +306,8 @@ func TestNextAccountForModelPrefersKnownFreeExhausted(t *testing.T) {
+ func TestNextAccountForModelAllowsOneUnknownProbe(t *testing.T) {
+ 	accountMu.Lock()
+ 	accounts = []*Account{
+-		{Path: "a.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaExhausted: true},
++		// overlay: QuotaRemaining lifted above defaultReserve (100) so the exhausted account reaches the one-probe logic.
++		{Path: "a.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaExhausted: true, QuotaRemaining: defaultReserve + 1},
+ 	}
+ 	rrIndex = 0
+ 	accountMu.Unlock()
+@@ -321,7 +324,8 @@ func TestNextAccountForModelAllowsOneUnknownProbe(t *testing.T) {
+ func TestNextAccountForModelSkipsPaidAndQuotaBlocked(t *testing.T) {
+ 	accountMu.Lock()
+ 	accounts = []*Account{
+-		{Path: "paid.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaExhausted: true, ModelStates: map[string]*modelRuntimeState{
++		// overlay: QuotaRemaining lifted above defaultReserve (100) so the paid model is classified as quota-blocked.
++		{Path: "paid.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaExhausted: true, QuotaRemaining: defaultReserve + 1, ModelStates: map[string]*modelRuntimeState{
+ 			"paid-model": {CostClass: modelCostPaid, QuotaBlocked: true},
+ 		}},
+ 	}
+diff --git a/model_account_test.go b/model_account_test.go
+index 90f8232..7c099fc 100644
+--- a/model_account_test.go
++++ b/model_account_test.go
+@@ -74,8 +74,9 @@ func TestModelAccountFilterConfigAndSnapshot(t *testing.T) {
+ 	if err := loadRuntimeConfig(runtimeConfigFile); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	a, b := &Account{Path: "a.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaRemaining: 10},
+-		&Account{Path: "b.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaRemaining: 10}
++	// overlay: Both balances exceed defaultReserve (100) so availability reflects the configured lists.
++	a, b := &Account{Path: "a.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaRemaining: defaultReserve + 1},
++		&Account{Path: "b.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaRemaining: defaultReserve + 1}
+ 	modelStatsMu.Lock()
+ 	modelStats["model-a"] = &modelStat{}
+ 	modelStatsMu.Unlock()
+@@ -314,8 +315,9 @@ func TestModelAccountPolicyPriceProbeSelection(t *testing.T) {
+ 	if err := setModelAccountFilter(map[string]modelAccountFileConfig{"m": {Blocklist: []string{"a.json"}}}); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	a := &Account{Path: "a.json", Auth: &StoredAuth{Edition: "cn", Auth: StoredTokens{AccessToken: "a"}}, QuotaKnown: true, QuotaRemaining: 10}
+-	b := &Account{Path: "b.json", Auth: &StoredAuth{Edition: "cn", Auth: StoredTokens{AccessToken: "b"}}, QuotaKnown: true, QuotaRemaining: 10}
++	// overlay: Both balances exceed defaultReserve (100) so the probe selection exercises the blocklist.
++	a := &Account{Path: "a.json", Auth: &StoredAuth{Edition: "cn", Auth: StoredTokens{AccessToken: "a"}}, QuotaKnown: true, QuotaRemaining: defaultReserve + 1}
++	b := &Account{Path: "b.json", Auth: &StoredAuth{Edition: "cn", Auth: StoredTokens{AccessToken: "b"}}, QuotaKnown: true, QuotaRemaining: defaultReserve + 1}
+ 	accountMu.Lock()
+ 	oldAccounts := accounts
+ 	accounts = []*Account{a, b}
+diff --git a/model_cost_dynamic_test.go b/model_cost_dynamic_test.go
+index a031f25..3c61524 100644
+--- a/model_cost_dynamic_test.go
++++ b/model_cost_dynamic_test.go
+@@ -77,7 +77,8 @@ func TestFreeModelCanFlipToPaidWhenCreditReturns(t *testing.T) {
+ 	oldClient := cfg.HttpClient
+ 	accountMu.Lock()
+ 	oldAccounts, oldRR := accounts, rrIndex
+-	acc := &Account{Path: "a.json", Auth: &StoredAuth{Edition: "cn", Auth: StoredTokens{AccessToken: "x", ExpiresAt: time.Now().Add(time.Hour).Unix()}}, QuotaKnown: true, QuotaRemaining: 100}
++	// overlay: QuotaRemaining starts above defaultReserve (100) so the 1.25-credit charge leaves room for the final free request.
++	acc := &Account{Path: "a.json", Auth: &StoredAuth{Edition: "cn", Auth: StoredTokens{AccessToken: "x", ExpiresAt: time.Now().Add(time.Hour).Unix()}}, QuotaKnown: true, QuotaRemaining: 102}
+ 	accounts, rrIndex = []*Account{acc}, 0
+ 	accountMu.Unlock()
+ 	profileCN.Base, profileCN.Origin = server.URL, server.URL
+diff --git a/plans_test.go b/plans_test.go
+index 27d3486..dfcb69e 100644
+--- a/plans_test.go
++++ b/plans_test.go
+@@ -303,6 +303,11 @@ func TestQuotaRefreshSeparatesQuotaAndPlanFailures(t *testing.T) {
+ }
+ 
+ func TestEnterpriseQuotaUsesAllocatedUsageNotPersonalPackages(t *testing.T) {
++	// overlay: Disable the reserve for this temporary fixture to preserve zero remaining credit and exercise quota blocking.
++	chdirTemp(t)
++	if err := os.WriteFile(reserveJSONPath, []byte(`{"enterprise.json":0}`), 0o600); err != nil {
++		t.Fatal(err)
++	}
+ 	oldOrigin, oldClient := profileCN.Origin, cfg.HttpClient
+ 	accountMu.Lock()
+ 	oldAccounts := accounts
