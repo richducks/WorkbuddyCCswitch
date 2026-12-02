@@ -1,0 +1,28 @@
+FROM --platform=$BUILDPLATFORM golang:1.26.11@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62 AS source
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+ARG TARGETARCH
+WORKDIR /src
+COPY verification-dependencies.patch /tmp/verification-dependencies.patch
+RUN git clone --quiet --depth 1 --branch v2026.11.29.1052 -- https://github.com/misakano7545/workbuddy2api-panel.git . \
+ && test "$(git rev-parse HEAD)" = b8c466db49578ccb98030212aac96d27cb9ed52d \
+ && git apply /tmp/verification-dependencies.patch \
+ && go mod download \
+ && go mod verify
+RUN --network=none go test -mod=readonly -count=1 ./... \
+ && GOOS=linux GOARCH="$TARGETARCH" go build -mod=readonly -trimpath -buildvcs=false \
+    -ldflags='-s -w -X main.appVersion=2026.11.29.1052' -o /out/wb2api ./cmd/server
+
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+ARG UID=1000
+ARG GID=1000
+RUN apk upgrade --no-cache busybox \
+ && apk add --no-cache ca-certificates tzdata \
+ && addgroup -g "$GID" wbuser && adduser -D -u "$UID" -G wbuser wbuser \
+ && mkdir -p /app/auths /app/data /app/logs && chown -R wbuser:wbuser /app
+WORKDIR /app
+COPY --from=source /out/wb2api /app/wb2api
+COPY LICENSE /usr/share/licenses/wb2api/LICENSE
+USER wbuser
+ENV TZ=Asia/Shanghai
+EXPOSE 7863
+ENTRYPOINT ["/app/wb2api"]

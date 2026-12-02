@@ -1,0 +1,79 @@
+--- a/enterprise_account_test.go
++++ b/enterprise_account_test.go
+@@ -61,6 +61,7 @@
+ // 不只测「函数可选号」；验证修复后真正有正文返回，以及确实耗尽/14018仍被阻断。
+ func TestEnterpriseQuotaFullHTTPFlow(t *testing.T) {
+ 	isolatedGatewayConfig(t)
++	allowFixtureAccountsBelowReserve(t, "enterprise.json")
+ 	resetModelFilter()
+ 	t.Cleanup(resetModelFilter)
+ 	t.Cleanup(func() { _ = setModelAccountFilter(nil) })
+--- a/main_test.go
++++ b/main_test.go
+@@ -282,6 +282,8 @@
+ }
+ 
+ func TestNextAccountForModelPrefersKnownFreeExhausted(t *testing.T) {
++	chdirTemp(t)
++	allowFixtureAccountsBelowReserve(t, "empty-free.json", "available.json")
+ 	accountMu.Lock()
+ 	accounts = []*Account{
+ 		{Path: "empty-free.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaExhausted: true, ModelStates: map[string]*modelRuntimeState{
+@@ -302,6 +304,8 @@
+ }
+ 
+ func TestNextAccountForModelAllowsOneUnknownProbe(t *testing.T) {
++	chdirTemp(t)
++	allowFixtureAccountsBelowReserve(t, "a.json")
+ 	accountMu.Lock()
+ 	accounts = []*Account{
+ 		{Path: "a.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaExhausted: true},
+@@ -319,6 +323,8 @@
+ }
+ 
+ func TestNextAccountForModelSkipsPaidAndQuotaBlocked(t *testing.T) {
++	chdirTemp(t)
++	allowFixtureAccountsBelowReserve(t, "paid.json")
+ 	accountMu.Lock()
+ 	accounts = []*Account{
+ 		{Path: "paid.json", Auth: &StoredAuth{}, QuotaKnown: true, QuotaExhausted: true, ModelStates: map[string]*modelRuntimeState{
+--- a/model_account_test.go
++++ b/model_account_test.go
+@@ -65,6 +65,7 @@
+ 
+ func TestModelAccountFilterConfigAndSnapshot(t *testing.T) {
+ 	chdirTemp(t)
++	allowFixtureAccountsBelowReserve(t, "a.json", "b.json")
+ 	resetModelStats()
+ 	t.Cleanup(func() { _ = setModelAccountFilter(nil) })
+ 	config := `{"models":{"accounts":{"model-a":{"allowlist":["a.json"],"blocklist":["b.json"]}}}}`
+@@ -310,6 +311,8 @@
+ }
+ 
+ func TestModelAccountPolicyPriceProbeSelection(t *testing.T) {
++	chdirTemp(t)
++	allowFixtureAccountsBelowReserve(t, "a.json", "b.json")
+ 	t.Cleanup(func() { _ = setModelAccountFilter(nil) })
+ 	if err := setModelAccountFilter(map[string]modelAccountFileConfig{"m": {Blocklist: []string{"a.json"}}}); err != nil {
+ 		t.Fatal(err)
+--- a/model_cost_dynamic_test.go
++++ b/model_cost_dynamic_test.go
+@@ -62,6 +62,7 @@
+ func TestFreeModelCanFlipToPaidWhenCreditReturns(t *testing.T) {
+ 	resetModelStats()
+ 	chdirTemp(t)
++	allowFixtureAccountsBelowReserve(t, "a.json")
+ 	credit := float64(0)
+ 	tokens := 5000
+ 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+--- a/plans_test.go
++++ b/plans_test.go
+@@ -303,6 +303,8 @@
+ }
+ 
+ func TestEnterpriseQuotaUsesAllocatedUsageNotPersonalPackages(t *testing.T) {
++	chdirTemp(t)
++	allowFixtureAccountsBelowReserve(t, "enterprise.json")
+ 	oldOrigin, oldClient := profileCN.Origin, cfg.HttpClient
+ 	accountMu.Lock()
+ 	oldAccounts := accounts

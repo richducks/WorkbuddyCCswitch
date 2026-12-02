@@ -1,0 +1,6 @@
+{
+  "name": "wbcc-browser-verification",
+  "private": true,
+  "scripts": {"test": "node console.mjs"},
+  "devDependencies": {"playwright": "1.62.1"}
+}

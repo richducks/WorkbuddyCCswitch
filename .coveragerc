@@ -1,0 +1,7 @@
+[run]
+source = app, scripts/usage_etl
+parallel = True
+patch = subprocess
+
+[report]
+show_missing = True

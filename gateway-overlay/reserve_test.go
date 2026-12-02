@@ -1,10 +1,28 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// These upstream fixtures exercise rules that run after the local reserve policy.
+// Their isolated working directory lets them opt out per account without changing the default.
+func allowFixtureAccountsBelowReserve(t *testing.T, names ...string) {
+	t.Helper()
+	values := make(map[string]float64, len(names))
+	for _, name := range names {
+		values[name] = 0
+	}
+	data, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(reserveJSONPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestReserveStoreHotReloadsOnMtimeChange(t *testing.T) {
 	chdirTemp(t)
