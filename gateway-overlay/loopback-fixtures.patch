@@ -1,0 +1,149 @@
+diff --git a/admin_features_test.go b/admin_features_test.go
+index 1187ade..ce62fc7 100644
+--- a/admin_features_test.go
++++ b/admin_features_test.go
+@@ -148,8 +148,9 @@ func TestCredentialEditorRestoresInvalidFileAndResetsNewIdentity(t *testing.T) {
+ 
+ func TestPortSettingsSaveHotSwitchesAndValidates(t *testing.T) {
+ 	isolateAdminFeatures(t)
+-	actualAPI, actualWeb := freeLoopbackPort(t), freeLoopbackPort(t)
+-	nextAPI, nextWeb := freeLoopbackPort(t), freeLoopbackPort(t)
++	ports := freeLoopbackPorts(t, 4)
++	actualAPI, actualWeb := ports[0], ports[1]
++	nextAPI, nextWeb := ports[2], ports[3]
+ 	cfg.Addr, cfg.WebUI, cfg.PortExplicit = "127.0.0.1", true, false
+ 	cfg.Port, cfg.WebPort = actualAPI, actualWeb
+ 	servers, listeners, err := prepareGatewayServers()
+diff --git a/config_edit_test.go b/config_edit_test.go
+index 43a4708..f850560 100644
+--- a/config_edit_test.go
++++ b/config_edit_test.go
+@@ -88,8 +88,9 @@ func TestConfigEditorRequiresAdminAndWarningAcknowledgement(t *testing.T) {
+ 
+ func TestConfigEditorSavesHotSettingsPortsAndSecretSafeAudit(t *testing.T) {
+ 	isolateAdminFeatures(t)
+-	actualAPI, actualWeb := freeLoopbackPort(t), freeLoopbackPort(t)
+-	nextAPI, nextWeb := freeLoopbackPort(t), freeLoopbackPort(t)
++	ports := freeLoopbackPorts(t, 4)
++	actualAPI, actualWeb := ports[0], ports[1]
++	nextAPI, nextWeb := ports[2], ports[3]
+ 	cfg.Addr, cfg.WebUI, cfg.PortExplicit = "127.0.0.1", true, false
+ 	cfg.Port, cfg.WebPort = actualAPI, actualWeb
+ 	servers, listeners, err := prepareGatewayServers()
+diff --git a/hot_reload_regression_test.go b/hot_reload_regression_test.go
+index 2cf4613..942810c 100644
+--- a/hot_reload_regression_test.go
++++ b/hot_reload_regression_test.go
+@@ -19,7 +19,8 @@ func reviewLiveGateway(t *testing.T) {
+ 	t.Helper()
+ 	isolateAdminFeatures(t)
+ 	cfg.Addr, cfg.WebUI, cfg.PortExplicit = "127.0.0.1", true, false
+-	cfg.Port, cfg.WebPort = freeLoopbackPort(t), freeLoopbackPort(t)
++	ports := freeLoopbackPorts(t, 2)
++	cfg.Port, cfg.WebPort = ports[0], ports[1]
+ 	servers, listeners, err := prepareGatewayServers()
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -78,7 +79,8 @@ func TestHotReloadDebugOpenFailureKeepsPortsKeysAndFile(t *testing.T) {
+ 		t.Fatal(err)
+ 	}
+ 	oldAPI, oldWeb := currentGatewayPorts()
+-	nextAPI, nextWeb := freeLoopbackPort(t), freeLoopbackPort(t)
++	ports := freeLoopbackPorts(t, 2)
++	nextAPI, nextWeb := ports[0], ports[1]
+ 	// A directory at the debug file path makes opening the sink fail on every OS.
+ 	blocked := filepath.Join(logDir, "debug-"+time.Now().Format("2006-01-02")+".jsonl")
+ 	if err := os.MkdirAll(blocked, 0700); err != nil {
+@@ -154,7 +156,8 @@ func TestHotReloadStatusReadsConcurrentWithPortChanges(t *testing.T) {
+ 	}()
+ 	<-started
+ 	for i := 0; i < 6; i++ {
+-		apiPort, webPort := freeLoopbackPort(t), freeLoopbackPort(t)
++		ports := freeLoopbackPorts(t, 2)
++		apiPort, webPort := ports[0], ports[1]
+ 		if err := saveGatewaySettings(nil, "", &apiPort, &webPort, "independent-review-concurrent-ports"); err != nil {
+ 			close(stop)
+ 			wg.Wait()
+@@ -182,7 +185,8 @@ func TestHotReloadFileWatcherMovesListenersAndHonorsExplicitPort(t *testing.T) {
+ 			if err := json.Unmarshal(before, &doc); err != nil {
+ 				t.Fatal(err)
+ 			}
+-			nextAPI, nextWeb := freeLoopbackPort(t), freeLoopbackPort(t)
++			ports := freeLoopbackPorts(t, 2)
++			nextAPI, nextWeb := ports[0], ports[1]
+ 			g := doc["gateway"].(map[string]any)
+ 			g["apiPort"], g["webPort"] = nextAPI, nextWeb
+ 			data, _ := json.Marshal(doc)
+diff --git a/servers_test.go b/servers_test.go
+index cb0bac9..4e65cb5 100644
+--- a/servers_test.go
++++ b/servers_test.go
+@@ -15,12 +15,23 @@ import (
+ 
+ func freeLoopbackPort(t *testing.T) int {
+ 	t.Helper()
+-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+-	if err != nil {
+-		t.Fatal(err)
++	return freeLoopbackPorts(t, 1)[0]
++}
++
++func freeLoopbackPorts(t *testing.T, count int) []int {
++	t.Helper()
++	ports := make([]int, 0, count)
++	// Keep all sockets open during allocation so the OS cannot reuse a port
++	// earlier in the same batch.
++	for i := 0; i < count; i++ {
++		listener, err := net.Listen("tcp", "127.0.0.1:0")
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer listener.Close()
++		ports = append(ports, listener.Addr().(*net.TCPAddr).Port)
+ 	}
+-	defer listener.Close()
+-	return listener.Addr().(*net.TCPAddr).Port
++	return ports
+ }
+ 
+ func readHTTPResponse(t *testing.T, reader *bufio.Reader) *http.Response {
+@@ -38,7 +49,8 @@ func TestGatewayPortsHotSwitchKeepsEstablishedConnection(t *testing.T) {
+ 	isolatedGatewayConfig(t)
+ 	oldCfg := cfg
+ 	cfg.Addr, cfg.WebUI, cfg.PortExplicit = "127.0.0.1", true, false
+-	cfg.Port, cfg.WebPort = freeLoopbackPort(t), freeLoopbackPort(t)
++	ports := freeLoopbackPorts(t, 2)
++	cfg.Port, cfg.WebPort = ports[0], ports[1]
+ 	oldAPIPort := cfg.Port
+ 	t.Cleanup(func() {
+ 		gatewayServers.shutdown(context.Background())
+@@ -63,7 +75,8 @@ func TestGatewayPortsHotSwitchKeepsEstablishedConnection(t *testing.T) {
+ 		t.Fatalf("old API health=%d", response.StatusCode)
+ 	}
+ 
+-	nextAPI, nextWeb := freeLoopbackPort(t), freeLoopbackPort(t)
++	ports = freeLoopbackPorts(t, 2)
++	nextAPI, nextWeb := ports[0], ports[1]
+ 	actualAPI, actualWeb, err := gatewayServers.apply(gatewayFileConfig{APIPort: nextAPI, WebPort: nextWeb}, nextAPI, true)
+ 	if err != nil || actualAPI != nextAPI || actualWeb != nextWeb {
+ 		t.Fatalf("hot switch failed: api=%d web=%d err=%v", actualAPI, actualWeb, err)
+@@ -99,7 +112,8 @@ func TestGatewayPortBindFailureKeepsOldListeners(t *testing.T) {
+ 	isolatedGatewayConfig(t)
+ 	oldCfg := cfg
+ 	cfg.Addr, cfg.WebUI, cfg.PortExplicit = "127.0.0.1", true, false
+-	cfg.Port, cfg.WebPort = freeLoopbackPort(t), freeLoopbackPort(t)
++	ports := freeLoopbackPorts(t, 2)
++	cfg.Port, cfg.WebPort = ports[0], ports[1]
+ 	t.Cleanup(func() {
+ 		gatewayServers.shutdown(context.Background())
+ 		cfg = oldCfg
+@@ -133,7 +147,8 @@ func TestGatewayPortSwapRejectedWithoutDroppingListeners(t *testing.T) {
+ 	isolatedGatewayConfig(t)
+ 	oldCfg := cfg
+ 	cfg.Addr, cfg.WebUI, cfg.PortExplicit = "127.0.0.1", true, false
+-	cfg.Port, cfg.WebPort = freeLoopbackPort(t), freeLoopbackPort(t)
++	ports := freeLoopbackPorts(t, 2)
++	cfg.Port, cfg.WebPort = ports[0], ports[1]
+ 	t.Cleanup(func() {
+ 		gatewayServers.shutdown(context.Background())
+ 		cfg = oldCfg

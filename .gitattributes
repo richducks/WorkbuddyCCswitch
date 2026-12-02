@@ -1,5 +1,6 @@
 # Preserve the required context-line whitespace of the upstream patches.
 /gateway-overlay/*.patch -whitespace
+/wb2api-panel/verification-dependencies.patch -whitespace
 
 # Prevent CRLF checkout from corrupting the unified patch on Windows.
 *.patch text eol=lf

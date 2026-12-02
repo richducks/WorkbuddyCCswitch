@@ -1,0 +1,40 @@
+FROM python:3.11-alpine3.23@sha256:3e6740f02c2a48bfcf675c39ae0f456153667d9d87c1e5bb2e13ff848dba307f
+
+ARG UID=1000
+ARG GID=1000
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    TZ=Asia/Shanghai \
+    GW_ROOT=/data/gateway \
+    WEB_DATA=/data/web \
+    GW_BIN=/app/bin/workbuddy-gateway \
+    WB_ETL_SCRIPT=/app/usage_etl/etl_behavior_ledger.py
+
+RUN addgroup -g "${GID}" wb \
+ && adduser -D -u "${UID}" -G wb -s /bin/sh wb \
+ && apk upgrade --no-cache \
+ && apk add --no-cache ca-certificates tzdata su-exec findutils
+
+WORKDIR /app
+COPY requirements-permissions.txt /app/requirements-permissions.txt
+# setuptools is needed only during installation; do not ship its vendored dependencies.
+RUN python -m pip install --no-cache-dir --only-binary=:all: -r /app/requirements-permissions.txt \
+ && python -m pip uninstall -y setuptools \
+ && python -m pip check
+COPY bin/workbuddy-gateway-manual /app/bin/workbuddy-gateway
+COPY config/config.json.example /app/config/config.json.example
+COPY app/ /app/app/
+COPY scripts/usage_etl/ /app/usage_etl/
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/^exec gosu wb /exec su-exec wb /' /usr/local/bin/docker-entrypoint.sh \
+ && grep -Fqx 'exec su-exec wb "$@"' /usr/local/bin/docker-entrypoint.sh
+
+RUN chmod 755 /app/bin/workbuddy-gateway /usr/local/bin/docker-entrypoint.sh \
+ && mkdir -p /data/gateway /data/web \
+ && chown -R "${UID}:${GID}" /app /data \
+ && chmod 700 /data/gateway /data/web
+
+EXPOSE 8080 8317 8318
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["python3", "/app/app/boot.py"]

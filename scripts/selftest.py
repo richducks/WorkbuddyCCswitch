@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 APP = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP))
@@ -128,7 +129,9 @@ class FakeGW:
 
 
 import controller as ctrl  # noqa: E402
-with tempfile.TemporaryDirectory() as td:
+with tempfile.TemporaryDirectory() as td, patch.object(
+    ctrl.urllib.request, "urlopen", side_effect=ConnectionRefusedError
+):
     root = Path(td)
     ctrl.ROOT = root
     ctrl.WEB_DATA = root / "web"
