@@ -13,6 +13,7 @@
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  [v-cloak] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--fg);
          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
          font-size: 14px; line-height: 1.55; }
@@ -22,6 +23,11 @@
   h1 span { color: var(--accent); }
   .sub { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
   .meta { display: flex; gap: 8px; flex-wrap: wrap; }
+  .header-title { flex: 1 1 0; min-width: 0; }
+  .title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .status-meta { gap: 6px; }
+  .header-actions { gap: 6px; align-items: center; flex: 0 0 auto; }
+  header .pill { padding-inline: 10px; }
   .pill { border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px;
           font-size: 12px; color: var(--muted); background: var(--panel); }
   .pill.live { color: var(--ok); border-color: rgba(63,185,80,.4); }
@@ -50,6 +56,9 @@
   .reserveInput:disabled { opacity: .45; }
   .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
   .spacer { flex: 1; }
+  .media-panel-link { color: var(--accent); text-decoration: none; font-weight: 600; }
+  .media-panel-link:hover { text-decoration: underline; }
+  .media-panel-frame { width: 100%; height: 72vh; min-height: 480px; border: 0; border-radius: 10px; background: #0d1117; display: block; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .table-wrap { overflow-x: auto; }
   th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px;
@@ -60,15 +69,19 @@
   /* 标题与操作栏合并为一个粘性头部：长表格滚动时按钮随标题保持可见，
      --account-title-height 需与头部实际高度一致（表头 sticky top 引用该值） */
   .acctHead { position: sticky; top: 0; z-index: 3; background: var(--panel);
-              display: flex; align-items: center; flex-wrap: wrap; gap: 2px 16px;
-              min-height: var(--account-title-height); padding: 8px 0 6px; margin: 0; }
-  .acctHead h2 { margin: 0; line-height: 24px; flex: 0 1 auto; }
-  .acctHead .acctBarTop { margin-top: 0; flex: 1; }
+              display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px;
+              padding: 4px 0; margin: 0; }
+  .acctHead h2 { margin: 0; line-height: 22px; flex: 0 1 auto; }
+  .acctHead .acctBarTop { margin-top: 0; flex: 1; gap: 6px; }
+  @media (min-width: 641px) and (pointer: fine) {
+    .acctHead .acctBarTop button { padding-block: 4px; }
+  }
   .account-actions { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 4px; width: max-content; }
   .account-actions .sm { padding-inline: 7px; }
   .account-table td { padding-block: 6px; }
   .account-auto-checkin { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 28px; }
-  .acctNameCell { overflow-wrap: anywhere; min-width: 76px; }
+  .acctNameCell { overflow-wrap: anywhere; min-width: 64px; }
+  .acctNameCell .file { display: none; } /* 文件名隐藏（悬停单元格可看 td title），压缩行宽 */
   td.seqCell { width: 36px; min-width: 36px; text-align: center; color: var(--muted); white-space: nowrap; user-select: none; }
   td.seqCell[draggable="true"] { cursor: grab; }
   td.seqCell[draggable="true"]:active { cursor: grabbing; }
@@ -91,11 +104,10 @@
   .badge.mute { color: var(--muted); background: rgba(139,148,158,.10); }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .quota { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .credit-details { display: inline; margin-left: 8px; color: var(--muted); font-size: 12px; }
+  .credit-details { display: block; margin-left: 0; margin-top: 2px; color: var(--muted); font-size: 12px; }
   div.credit-details { white-space: nowrap; }
   .credit-details summary { cursor: pointer; display: inline; list-style: none; }
   .credit-details summary::before { content: '▸ '; }
-  .credit-details[open] { display: block; margin-left: 0; }
   .credit-details[open] summary { display: block; }
   .credit-details[open] summary::before { content: '▾ '; }
   .credit-details ul { padding-inline-start: 16px; margin: 6px 0 0; }
@@ -122,9 +134,6 @@
   .banner.bad { border-color: rgba(248,81,73,.45); background: rgba(248,81,73,.10); }
   .banner[hidden] { display: none; }
   .banner .b-num { font-weight: 700; font-variant-numeric: tabular-nums; }
-  .expiry { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 6px; }
-  .expiry.close { color: var(--warn); font-weight: 600; }
-  .expiry.past { color: var(--bad); font-weight: 600; }
   .toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; z-index: 50;
            background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--accent);
            border-radius: 8px; padding: 12px 16px; box-shadow: 0 12px 30px rgba(0,0,0,.4); display: none; }
@@ -138,6 +147,7 @@
   .modal a { color: var(--accent); word-break: break-all; }
   .step-num { display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center;
               border-radius: 50%; background: rgba(88,166,255,.15); color: var(--accent); font-size: 11px; margin-right: 5px; }
+  .media-site-opt { display: inline-flex; align-items: center; gap: 6px; margin-right: 18px; cursor: pointer; }
   .json-fold { margin-top: 12px; }
   .json-fold summary { cursor: pointer; color: var(--muted); font-size: 12.5px; user-select: none; }
   .json-fold summary:hover { color: var(--fg); }
@@ -164,6 +174,8 @@
   .usage-block h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
   .usage-sub { font-size: 11px; color: var(--muted); margin: 2px 0 6px; }
   .usage-link { color: var(--link, #58a6ff); font-weight: 600; }
+  .usage-dash { margin: 8px 0 4px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .usage-dash iframe { display: block; width: 100%; height: 700px; border: 0; background: var(--panel); }
   .usage-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin: 2px 0 4px; }
   .usage-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
   .usage-chart svg { display: block; width: 100%; }
@@ -203,6 +215,8 @@
   .setup-guide pre { overflow-x: auto; }
   @media (max-width: 920px) {
     .layout { flex-direction: column; }
+    .header-title { flex-basis: 100%; }
+    .header-actions { justify-content: flex-start; }
     .sidenav { position: static; flex: none; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px; }
     .nav-group { display: contents; }
     .nav-title { display: none; }
@@ -253,37 +267,32 @@
 </head>
 <body>
 <div class="wrap layout">
-  <nav class="sidenav" id="sidenav" aria-label="模块导航">
-    <!-- 首个导航项是默认标签页。 -->
-    <div class="nav-group">
-      <div class="nav-title">账号与签到</div>
-      <a href="#acctCard">微信账号池</a>
-      <a href="#checkinOnlyCard">代签到</a>
-    </div>
-    <div class="nav-group">
-      <div class="nav-title">模型接入</div>
-      <!-- 模型提供商模块暂时隐藏（用户评审意见：暂不做项目拓展），恢复时删除下一行注释并去掉 providersCard 的 hidden -->
-      <!-- <a href="#providersCard">模型提供商</a> -->
-      <a href="#modelsCard">模型目录</a>
-      <a href="#hermesCard">Hermes 对接</a>
-    </div>
-    <div class="nav-group">
-      <div class="nav-title">用量与状态</div>
-      <a href="#bridgeCard">用量桥 / CC Switch</a>
-      <a href="#usageCard">用量复盘</a>
-      <a href="#setupGuideCard">配置说明</a>
+  <nav class="sidenav" id="sidenav" aria-label="模块导航" v-cloak>
+    <!-- 导航由 script 底部的 NAV_TABS 配置经 Vue 渲染：增删/排序模块只改配置数组。
+         首个导航项是默认标签页；media:true 的项随媒体权限响应式显隐。 -->
+    <div class="nav-group" v-for="group in groups" :key="group.title">
+      <div class="nav-title">{{ group.title }}</div>
+      <a v-for="item in group.items" :key="item.nav || item.id || item.tab" :href="'#' + item.tab" :id="item.id || null"
+         :data-nav="item.nav || item.tab" :data-panel="item.panel || null"
+         :class="{ active: active === (item.nav || item.tab) }" :aria-current="active === (item.nav || item.tab) ? 'page' : null"
+         :hidden="item.media && !mediaAllowed" @click.prevent="activate($event)">{{ item.label }}</a>
     </div>
   </nav>
   <div class="main">
   <header>
-    <div>
-      <h1>Hermes <span>模型接入</span>控制台</h1>
+    <div class="header-title">
+      <div class="title-line">
+        <h1>Hermes <span>模型接入</span>控制台</h1>
+        <div class="meta status-meta">
+          <span class="pill" id="clock" title="网关报告的当前北京时间">--</span>
+          <span class="pill" id="gwPill">网关检测中…</span>
+          <span class="pill" id="verPill">--</span>
+        </div>
+      </div>
       <div class="sub">WorkBuddy 微信账号与签到 · CC Switch 用量桥</div>
     </div>
-    <div class="meta">
-      <span class="pill" id="clock" title="网关报告的当前北京时间">--</span>
-      <span class="pill" id="gwPill">网关检测中…</span>
-      <span class="pill" id="verPill">--</span>
+    <div class="meta header-actions">
+      <button class="pill" type="button" id="navToggle" aria-controls="sidenav" aria-expanded="true" aria-label="隐藏模块导航">隐藏导航</button>
       <a class="pill" id="permissionsLink" href="/security/" hidden>权限管理</a>
       <a class="pill" id="logoutLink" href="/logout/" hidden>退出</a>
     </div>
@@ -404,6 +413,39 @@
       </div>
     </section>
 
+    <section class="card wide" id="mediaCard" hidden>
+      <h2>媒体管理（生图 / 生视频）</h2>
+      <div class="kv">
+        <div class="k">服务状态</div><div class="v" id="mediaStatus">--</div>
+        <div class="k">账号池</div><div class="v" id="mediaAccounts">--</div>
+      </div>
+      <div class="bar">
+        <a class="media-panel-link" id="mediaPanelLink" href="#mediaPanelPage" hidden>打开媒体面板</a>
+        <button class="sm" id="addMediaAccountBtn" hidden>添加账号</button>
+        <button class="sm" id="refreshMediaBtn">刷新媒体状态</button>
+      </div>
+      <div class="hint">
+        服务在线时可在此卡片直接添加媒体账号：获取授权链接后在浏览器完成登录，账号自动入池。
+        点击上方按钮打开控制台内嵌的媒体面板页面，管理生图 / 生视频账号、模型与请求记录。
+        沿用当前控制台登录，无需输入面板密钥；密钥只在服务端容器间使用。
+      </div>
+      <details class="json-fold hint">
+        <summary>视频模型使用方法</summary>
+        <p>模型 <code>cn:minimax-video-h3</code>（约 2 分钟出片）与 <code>cn:kling-video-v3</code>（约 8 分钟）。提交不扣积分，出片完成那一刻才计一次费；成品 URL 约 12 小时有效，及时下载。</p>
+        <p>直连 API（异步两步，Bearer Key 同面板密钥）：<code>POST http://127.0.0.1:7863/v1/videos/generations</code> —— <code>prompt</code> 必填，<code>seconds</code> 4–15，<code>aspect_ratio</code> 可选 16:9 / 9:16 / 1:1，传 <code>image</code>（公网 URL）可图生视频；秒回 <code>task_id</code>。再 <code>GET /v1/videos/{task_id}</code> 轮询，<code>completed</code> 后取 <code>data[].url</code>。要同步等出片加 <code>wait:true</code>（<code>timeout_seconds</code> 上限 1800）。</p>
+        <p>在 Hermes 对话里更简单（MCP 已接入，重启 Hermes 生效）：直接说「用 minimax-video-h3 生成一段 4 秒视频：……」，走 <code>mcp_wb2api_generate_video</code>；赶时间可让它 <code>wait=false</code> 先提交、再用 <code>get_video_task</code> 轮询结果。</p>
+      </details>
+    </section>
+
+    <section class="card wide" id="mediaPanelPage" hidden>
+      <h2>媒体面板</h2>
+      <div class="bar">
+        <button class="sm" id="mediaPanelBackBtn">← 返回媒体管理</button>
+        <span class="hint" style="margin:0">面板内嵌于控制台，沿用当前登录，无需面板密钥；其侧边栏已并入左侧总导航。</span>
+      </div>
+      <iframe class="media-panel-frame" id="mediaPanelFrame" title="媒体面板"></iframe>
+    </section>
+
     <section class="card" id="bridgeCard">
       <h2>用量桥 / CC Switch</h2>
       <div class="kv">
@@ -432,8 +474,8 @@
         <div class="usage-kpis" id="usageKpis"></div>
         <div class="usage-block">
           <h3>完整交互看板</h3>
-          <div class="usage-sub">年/月/日穿透、模型构成、时段分布、热力图、缓存命中率与失败率/延迟诊断集中在独立看板页；本页只保留总览数字，避免两处图表口径漂移。</div>
-          <p><a class="usage-link" href="/usage/dashboard" target="_blank" rel="noopener">打开用量看板 ↗</a></p>
+          <div class="usage-sub">年/月/日穿透、模型构成、时段分布、热力图、缓存命中率与失败率/延迟诊断直接嵌入本页，与上方总览数字共用同一份快照，口径不会漂移。<a class="usage-link" href="/usage/dashboard" target="_blank" rel="noopener">全屏 ↗</a></div>
+          <div class="usage-dash"><iframe id="usageDashboardFrame" title="完整交互看板" data-src="/usage/dashboard"></iframe></div>
         </div>
         <p class="hint" id="usageFootnote"></p>
       </div>
@@ -515,8 +557,33 @@ curl -i https://api.example.com/api/summary</code></pre>
   </div>
 </div>
 
+<div class="modal-bg" id="mediaAddBg">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mediaAddTitle">
+    <h3 id="mediaAddTitle">添加媒体账号</h3>
+    <div class="steps">选择站点并获取授权链接，在浏览器打开链接完成登录后，账号会自动加入媒体账号池（链接 15 分钟内有效）。</div>
+    <div id="mediaAddPick">
+      <label class="media-site-opt"><input type="radio" name="mediaAddSite" value="cn" checked> 国内版（CN）</label>
+      <label class="media-site-opt"><input type="radio" name="mediaAddSite" value="workbuddy"> 国际版（Global）</label>
+      <div class="bar" style="margin-top:14px"><button class="primary sm" id="mediaLoginStartBtn">获取授权链接</button></div>
+    </div>
+    <div id="mediaAddWait" hidden>
+      <p style="margin:6px 0">在浏览器打开授权链接完成登录：<a id="mediaAddUrl" href="#" target="_blank" rel="noopener noreferrer"></a></p>
+      <div class="bar" style="margin:10px 0">
+        <button class="sm" id="mediaCopyUrlBtn">复制链接</button>
+        <button class="sm" id="mediaResetBtn">重新获取</button>
+      </div>
+      <p class="steps" id="mediaAddStatus" style="margin:4px 0">等待浏览器完成登录…</p>
+    </div>
+    <div id="mediaAddErr" style="margin-top:10px" hidden></div>
+    <div class="bar" style="margin-top:18px; justify-content:flex-end">
+      <button id="mediaAddCloseBtn">关闭</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
+<script src="/vendor/vue.global.prod.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 let summary = null;
@@ -604,17 +671,6 @@ function renderExpiry(d) {
     (w3.accounts ? `，其中 3 天内 <span class="b-num">${fmtQuota(w3.quota)}</span> 积分（${w3.accounts} 个账号）` : '') +
     esc(earliest);
 }
-function expiryNote(a) {
-  if (!a.expireAt) return '';
-  const days = a.expireIn;
-  let cls = 'expiry';
-  if (typeof days === 'number' && days < 0) cls += ' past';
-  else if (typeof days === 'number' && days <= 3) cls += ' close';
-  const text = typeof days === 'number'
-    ? `到期 ${fmtTime(a.expireAt)}${days < 0 ? '（已过期）' : `（剩 ${days} 天）`}`
-    : `到期 ${fmtTime(a.expireAt)}`;
-  return `<span class="${cls}">${esc(text)}</span>`;
-}
 function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccounts) {
   $(`#${id}Count`).textContent = `共 ${accounts.length} 个`;
   // 剩余积分总池：该卡片内已确认额度的账号剩余之和（仅「微信账号池」卡片展示）。
@@ -690,9 +746,9 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
     const seqCell = id === 'acct' ? `<td class="seqCell" data-label="序号" draggable="${canManageAccounts}" data-file="${file}" title="${canManageAccounts ? '拖动调整消耗顺序' : ''}">${i + 1}</td>` : '';
     return `<tr${id === 'acct' ? ` data-pinned="${pinned ? 1 : 0}"` : ''}>
       ${seqCell}
-      <td class="acctNameCell">${name}<span class="file"> ${file}</span></td>
+      <td class="acctNameCell" title="文件 ${file}">${name}<span class="file"> ${file}</span></td>
       <td>${source}<span class="file"> · ${a.loaded ? '已加载' : '待热加载'}</span></td>
-      <td data-label="额度（积分）">${quota}${expiryNote(a)}</td>
+      <td data-label="额度（积分）">${quota}</td>
       ${reserveCell}
       <td data-label="今日签到">${chk}${noteLine}</td>
       <td data-label="自动签到">
@@ -701,7 +757,7 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
       </td>
       ${pinCell}
       <td class="acctActionsCell"><div class="account-actions">
-        ${a.checkinOnly ? '' : `<button class="sm manualCheckinBtn" data-file="${esc(a.file)}" ${a.manualEligible && !checkinBusy?'':'disabled'} title="${a.manualEligible?'立即签到，无需重启网关':'当前状态不可手动签到'}">${c.status === 'missed' ? '补签' : '签到'}</button>`}
+        ${a.checkinOnly ? '' : `<button class="sm manualCheckinBtn" data-file="${esc(a.file)}" ${a.manualEligible && !checkinBusy?'':'disabled'} title="${a.manualEligible?'立即签到，无需重启网关；失败后可再次手动重试':'当前状态不可手动签到'}">${c.status === 'failed' ? '重试' : c.status === 'missed' ? '补签' : '签到'}</button>`}
         <button class="sm moveAccountBtn" data-file="${esc(a.file)}" data-label="${label}" data-checkin-only="${!a.checkinOnly}">${a.checkinOnly ? '移入微信账号池' : '代签到'}</button>
         <button class="sm danger removeBtn" data-file="${esc(a.file)}">移除</button>
       </div></td></tr>`;
@@ -762,8 +818,18 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
 function render(d) {
   if (document.activeElement?.matches('.reserveInput, .renameEditor *')
       || $('.renameEditor[aria-busy="true"]')) return; // 编辑或保存期间不替换控件
+  const firstRender = !summary;
   summary = d;
   const permissions = d.permissions;
+  const mediaNav = $('#mediaNav');
+  const mediaAllowed = !!permissions?.media;
+  if (navState.mediaAllowed !== mediaAllowed) {
+    navState.mediaAllowed = mediaAllowed;   // Vue 响应式显隐媒体两项导航
+    if (!mediaAllowed && mediaNav.classList.contains('active')) activateTab(navLinks[0]);
+  }
+  if (firstRender && mediaAllowed && [mediaNav.hash, '#mediaPanelPage'].includes(location.hash)) {
+    activateTab(navLinks.find(link => link.hash === location.hash));
+  }
   $('#permissionsLink').hidden = !permissions?.admin;
   $('#logoutLink').hidden = !permissions;
   $('#usageRefreshBtn').hidden = !permissions?.usage_refresh;
@@ -910,6 +976,7 @@ function render(d) {
 async function load(manual = false) {
   try {
     render(await api('/api/summary'));
+    syncAcctTitleHeight();
     $('#loadError').hidden = true;
     if (loadFailed) { toast('连接已恢复'); loadFailed = false; }
   } catch (e) {
@@ -1249,6 +1316,33 @@ $('#modalBg').onclick = (e) => { if (e.target === $('#modalBg')) $('#closeModalB
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#modalBg').style.display === 'flex') $('#closeModalBtn').click();
 });
+// 列表展示开关：折叠账号表格以省出页面空间；状态记忆到 localStorage
+$('#toggleListBtn').onclick = () => {
+  const wrap = $('#acctTableWrap');
+  const hide = !wrap.hidden;
+  wrap.hidden = hide;
+  $('#toggleListBtn').textContent = hide ? '显示列表' : '隐藏列表';
+  $('#toggleListBtn').setAttribute('aria-expanded', String(!hide));
+  try { localStorage.setItem('acctListHidden', hide ? '1' : '0'); } catch {}
+};
+try {
+  if (localStorage.getItem('acctListHidden') === '1') {
+    $('#acctTableWrap').hidden = true;
+    $('#toggleListBtn').textContent = '显示列表';
+    $('#toggleListBtn').setAttribute('aria-expanded', 'false');
+  }
+} catch {}
+// 表头 sticky 位移跟随头部实际高度：窄宽度下操作栏换行会使头部高于 50px 默认值。
+// resize 监听覆盖视口变化，load() 每次渲染后显式调用覆盖按钮文案/权限变化，RO 作为补充。
+function syncAcctTitleHeight() {
+  const head = document.querySelector('.acctHead');
+  const card = $('#acctCard');
+  if (head && card) card.style.setProperty('--account-title-height', head.offsetHeight + 'px');
+}
+syncAcctTitleHeight();
+window.addEventListener('resize', syncAcctTitleHeight);
+const acctHeadEl = document.querySelector('.acctHead');
+if (acctHeadEl && typeof ResizeObserver === 'function') new ResizeObserver(syncAcctTitleHeight).observe(acctHeadEl);
 $('#refreshBtn').onclick = () => load(true);
 $('#addBtn').onclick = e => openLogin(false, e.currentTarget);
 $('#addCheckinOnlyBtn').onclick = e => openLogin(true, e.currentTarget);
@@ -1260,26 +1354,235 @@ $('#copyKeyBtn').onclick = async () => { try { await copy((await api('/api/herme
 $('#copyRefreshBtn').onclick = () => copy(summary?.hermes.refreshCommand, '模型刷新命令已复制（在本仓库目录执行）');
 $('#copyBridgeBtn').onclick = () => copy($('#bridgeUrl').textContent, '桥地址已复制');
 
+async function loadMediaStatus() {
+  const mediaStatus = $('#mediaStatus');
+  try {
+    const r = await fetch('/api/media/status');
+    const doc = await r.json();
+    $('#mediaPanelLink').hidden = !doc.reachable;
+    $('#addMediaAccountBtn').hidden = !doc.reachable;
+    if (!doc.reachable) { mediaStatus.textContent = '媒体服务不可达'; $('#mediaAccounts').textContent = '--'; return; }
+    mediaStatus.textContent = '服务在线';
+    $('#mediaAccounts').textContent = doc.total
+      ? `${doc.healthy} / ${doc.total} 个账号就绪`
+      : '尚未配置账号';
+  } catch {
+    mediaStatus.textContent = '媒体服务不可达';
+    $('#mediaAccounts').textContent = '--';
+  }
+}
+$('#refreshMediaBtn').onclick = () => loadMediaStatus();
+$('#mediaPanelBackBtn').onclick = () => activateTab($('#mediaNav'));
+
+// —— 媒体账号添加：经 /panel/ 代理转发到 wb2api-panel 的设备授权流程
+// start 拿授权链接 -> 用户在浏览器完成登录 -> 前端轮询 poll -> done 后账号落盘入池
+let mediaAddState = null;
+let mediaAddTimer = null;
+let mediaAddStartAt = 0;
+
+function stopMediaAddPoll() { if (mediaAddTimer) { clearInterval(mediaAddTimer); mediaAddTimer = null; } }
+function resetMediaAdd() {
+  stopMediaAddPoll();
+  mediaAddState = null;
+  $('#mediaAddPick').hidden = false;
+  $('#mediaAddWait').hidden = true;
+  $('#mediaAddErr').hidden = true;
+  $('#mediaLoginStartBtn').disabled = false;
+}
+function showMediaAddMsg(msg, ok) {
+  stopMediaAddPoll();
+  mediaAddState = null;
+  $('#mediaAddWait').hidden = true;
+  $('#mediaAddPick').hidden = !!ok;  // 成功提示后即将自动关闭，不再退回选择界面
+  $('#mediaAddErr').textContent = msg;
+  $('#mediaAddErr').style.color = ok ? '' : '#f85149';
+  $('#mediaAddErr').hidden = false;
+  $('#mediaLoginStartBtn').disabled = false;
+}
+function openMediaAdd() {
+  $('#mediaAddBg').style.display = 'flex';
+  resetMediaAdd();
+  $('#mediaAddCloseBtn').focus({preventScroll: true});
+}
+function closeMediaAdd() {
+  $('#mediaAddBg').style.display = 'none';
+  stopMediaAddPoll();
+}
+async function startMediaAddLogin() {
+  const site = (document.querySelector('input[name="mediaAddSite"]:checked') || {}).value || 'cn';
+  $('#mediaLoginStartBtn').disabled = true;
+  try {
+    const r = await post('/panel/api/login/start', { site });
+    mediaAddState = r.state;
+    mediaAddStartAt = Date.now();
+    const a = $('#mediaAddUrl');
+    a.href = r.url; a.textContent = r.url;
+    $('#mediaAddPick').hidden = true;
+    $('#mediaAddErr').hidden = true;
+    $('#mediaAddWait').hidden = false;
+    $('#mediaAddStatus').textContent = '等待浏览器完成登录…';
+    mediaAddTimer = setInterval(pollMediaAddLogin, 3000);
+  } catch (e) {
+    showMediaAddMsg('获取授权链接失败：' + e.message, false);
+  }
+}
+async function pollMediaAddLogin() {
+  if (!mediaAddState) return;
+  let resp;
+  try {
+    resp = await fetch('/panel/api/login/poll?state=' + encodeURIComponent(mediaAddState));
+  } catch { return; }  // 单次网络抖动不中断轮询（与面板前端一致）
+  if (resp.status === 404 || resp.status === 410) {
+    return showMediaAddMsg('登录会话已过期，请重新获取授权链接', false);
+  }
+  const r = await resp.json().catch(() => ({}));
+  if (!resp.ok) return showMediaAddMsg(r.error || ('登录轮询失败（HTTP ' + resp.status + '）'), false);
+  if (r.fatal) return showMediaAddMsg(r.message || '登录被上游拒绝', false);
+  if (r.done) {
+    const credits = (r.credits >= 0) ? ' · 积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '';
+    showMediaAddMsg('已添加 ' + (r.nickname || r.uid) + (r.realm === 'global' ? '（国际版）' : '') + credits + '，账号已载入池中', true);
+    loadMediaStatus();
+    setTimeout(closeMediaAdd, 2200);
+    return;
+  }
+  if (mediaAddStartAt && Date.now() - mediaAddStartAt > 90000) {
+    $('#mediaAddStatus').textContent = '仍在等待浏览器完成登录。若浏览器已显示「登录失败」，请点「重新获取」换新链接。';
+  }
+}
+$('#addMediaAccountBtn').onclick = openMediaAdd;
+$('#mediaAddCloseBtn').onclick = closeMediaAdd;
+$('#mediaLoginStartBtn').onclick = startMediaAddLogin;
+$('#mediaCopyUrlBtn').onclick = () => copy($('#mediaAddUrl').textContent, '授权链接已复制');
+$('#mediaResetBtn').onclick = resetMediaAdd;
+$('#mediaAddBg').onclick = (e) => { if (e.target === $('#mediaAddBg')) closeMediaAdd(); };
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('#mediaAddBg').style.display === 'flex') closeMediaAdd();
+});
+
+function setSidebarHidden(hidden, persist = true) {
+  $('#sidenav').hidden = hidden;
+  $('#navToggle').textContent = hidden ? '显示导航' : '隐藏导航';
+  $('#navToggle').setAttribute('aria-expanded', String(!hidden));
+  $('#navToggle').setAttribute('aria-label', hidden ? '显示模块导航' : '隐藏模块导航');
+  if (persist) {
+    try { localStorage.setItem('wbccSidebarHidden', hidden ? '1' : '0'); } catch {}
+  }
+  syncAcctTitleHeight();
+}
+$('#navToggle').onclick = () => setSidebarHidden(!$('#sidenav').hidden);
+try { setSidebarHidden(localStorage.getItem('wbccSidebarHidden') === '1', false); } catch {}
+
+// ---- 导航：Vue 驱动的页面骨架 -------------------------------------------
+// 模块注册表：增删/排序模块只改这里；media:true 的项随媒体权限响应式显隐。
+// 模型提供商模块暂时隐藏（用户评审意见：暂不做项目拓展），恢复时取消注释
+// 下一行并去掉 providersCard 的 hidden。
+const NAV_TABS = [
+  { group: '账号与签到', items: [
+    { tab: 'acctCard', label: '微信账号池' },
+    { tab: 'checkinOnlyCard', label: '代签到' },
+  ]},
+  { group: '模型接入', items: [
+    // { tab: 'providersCard', label: '模型提供商' },
+    { tab: 'modelsCard', label: '模型目录' },
+    { tab: 'hermesCard', label: 'Hermes 对接' },
+    { tab: 'mediaCard', label: '媒体管理', media: true, id: 'mediaNav' },
+  ]},
+  // WorkBuddy2API：12 个子页共用 mediaPanelPage 一个 iframe；panel 是面板内部路由
+  // （/panel/#<panel>），nav 是总导航唯一高亮键（同 tab 多项时 Vue key/高亮均用它）。
+  // 顺序与面板原生侧边栏一致；面板自带侧边栏在内嵌时隐藏，见 openPanelView。
+  { group: 'WorkBuddy2API', items: [
+    { tab: 'mediaPanelPage', label: '账号池', media: true, nav: 'panel:accounts', panel: 'accounts' },
+    { tab: 'mediaPanelPage', label: '用量', media: true, nav: 'panel:usage', panel: 'usage' },
+    { tab: 'mediaPanelPage', label: '代理池', media: true, nav: 'panel:proxies', panel: 'proxies' },
+    { tab: 'mediaPanelPage', label: '积分构成', media: true, nav: 'panel:packages', panel: 'packages' },
+    { tab: 'mediaPanelPage', label: '余额趋势', media: true, nav: 'panel:balhist', panel: 'balhist' },
+    { tab: 'mediaPanelPage', label: '任务中心', media: true, nav: 'panel:taskscenter', panel: 'taskscenter' },
+    { tab: 'mediaPanelPage', label: '模型与档位', media: true, nav: 'panel:models', panel: 'models' },
+    { tab: 'mediaPanelPage', label: '模型规则', media: true, nav: 'panel:modelrules', panel: 'modelrules' },
+    { tab: 'mediaPanelPage', label: '模型限流映射', media: true, nav: 'panel:modellimits', panel: 'modellimits' },
+    { tab: 'mediaPanelPage', label: '配置', media: true, nav: 'panel:config', panel: 'config' },
+    { tab: 'mediaPanelPage', label: '请求事件日志', media: true, nav: 'panel:events', panel: 'events' },
+    { tab: 'mediaPanelPage', label: '运行日志', media: true, nav: 'panel:logs', panel: 'logs' },
+  ]},
+  { group: '用量与状态', items: [
+    { tab: 'bridgeCard', label: '用量桥 / CC Switch' },
+    { tab: 'usageCard', label: '用量复盘' },
+    { tab: 'setupGuideCard', label: '配置说明' },
+  ]},
+];
+const navState = Vue.reactive({ active: 'acctCard', mediaAllowed: false });
+Vue.createApp({
+  data: () => ({ groups: NAV_TABS, ...Vue.toRefs(navState) }),
+  methods: {
+    activate(ev) { const link = ev && ev.currentTarget; if (link) activateTab(link); },
+  },
+}).mount('#sidenav');
 const navLinks = [...document.querySelectorAll('#sidenav a')];
 const navSections = navLinks.map(a => document.querySelector(a.getAttribute('href'))).filter(Boolean);
 function activateTab(link) {
-  const target = document.querySelector(link.getAttribute('href'));
-  if (!target) return;
-  navLinks.forEach(x => {
-    x.classList.toggle('active', x === link);
-    if (x === link) x.setAttribute('aria-current', 'page');
-    else x.removeAttribute('aria-current');
-  });
+  const target = link && document.querySelector(link.getAttribute('href'));
+  if (!target || link.hidden) return;
+  // 面板子页共用一个 tab，高亮/aria-current 用 data-nav 唯一键而非 section id
+  navState.active = (link.dataset && link.dataset.nav) || target.id;
   navSections.forEach(s => { s.hidden = s !== target; });
+  if (target.id === 'mediaCard') loadMediaStatus();
+  if (target.id === 'mediaPanelPage') openPanelView(link.dataset.panel || '');
+  history.replaceState(null, '', '#' + target.id);   // 每个标签页可直达/可分享
   document.dispatchEvent(new CustomEvent('wb:tab', {detail: target.id}));
 }
-navLinks.forEach(a => a.addEventListener('click', e => { e.preventDefault(); activateTab(a); }));
+// —— WorkBuddy2API 面板整合：子页路由经同源 go() 直达，面板自带侧边栏
+// （.shell 左列 + 移动端抽屉）注入 CSS 隐藏，导航统一由左侧总导航承担。
+const PANEL_EMBED_CSS = '.shell{grid-template-columns:1fr !important}' +
+  'nav.nav{display:none !important}#btnNav{display:none !important}' +
+  '.nav-scrim{display:none !important}';
+const PANEL_VIEWS = new Set(NAV_TABS.flatMap(g => g.items.map(i => i.panel).filter(Boolean)));
+let panelView = '';
+function openPanelView(view) {
+  const f = $('#mediaPanelFrame');
+  if (!PANEL_VIEWS.has(view)) view = 'accounts';
+  if (!f.getAttribute('src')) { panelView = view; f.src = '/panel/' + (view ? '#' + view : ''); return; }
+  if (view === panelView) return;
+  const cw = f.contentWindow;
+  if (cw && typeof cw.go === 'function') { try { cw.go(view); return; } catch (e) {} }
+  // 面板仅在启动时读一次 hash，同文档改 hash 不重载；go 不可用（上游升级）时
+  // 带查询参数整页重载兜底。
+  panelView = view;
+  f.contentWindow.location.replace('/panel/?wbv=' + Date.now() + '#' + view);
+}
+function syncPanelNav(view) {
+  if (!PANEL_VIEWS.has(view)) return;
+  panelView = view;
+  const link = navLinks.find(a => a.dataset.panel === view && !a.hidden);
+  if (link) navState.active = link.dataset.nav;
+}
+$('#mediaPanelFrame').addEventListener('load', () => {
+  const f = $('#mediaPanelFrame');
+  const doc = f.contentDocument, cw = f.contentWindow;
+  if (!doc || !doc.body || !cw || !doc.querySelector('nav.nav')) return;   // about:blank / 非面板文档
+  if (!doc.getElementById('wbccPanelEmbed')) {
+    const st = doc.createElement('style');
+    st.id = 'wbccPanelEmbed';
+    st.textContent = PANEL_EMBED_CSS;
+    (doc.head || doc.documentElement).appendChild(st);
+  }
+  // 包装 go：面板内部任何路由切换（点击其隐藏导航等）都同步总导航高亮
+  if (typeof cw.go === 'function' && !cw.__wbccHooked) {
+    cw.__wbccHooked = true;
+    const orig = cw.go;
+    cw.go = function (v) { const r = orig.apply(this, arguments); if (v) syncPanelNav(String(v)); return r; };
+  }
+  syncPanelNav(panelView);   // 启动路由（setTimeout go）发生在 load 事件前，此处补同步
+});
+// 浏览器前进/后退跟随 hash 切换标签页；activateTab 内的 replaceState 不会触发本事件
+window.addEventListener('hashchange', () => {
+  activateTab(navLinks.find(link => link.hash === location.hash && !link.hidden));
+});
 // 卡片内跳转链接（如“账号与签到见下方”）改为切换标签页
 document.querySelectorAll('section a[href^="#"]').forEach(a => a.addEventListener('click', e => {
   const link = navLinks.find(x => x.getAttribute('href') === a.getAttribute('href'));
   if (link) { e.preventDefault(); activateTab(link); }
 }));
-if (navLinks.length) activateTab(navLinks.find(link => link.hash === location.hash) || navLinks[0]);
+if (navLinks.length) activateTab(navLinks.find(link => link.hash === location.hash && !link.hidden) || navLinks[0]);
 
 load();
 setInterval(load, 15000);

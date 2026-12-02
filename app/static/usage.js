@@ -1,6 +1,6 @@
-// Usage overview: KPI cards only. All interactive charts live in the standalone
-// dashboard (/usage/dashboard), which the ETL writes alongside this snapshot —
-// the two faces share one data pipeline so figures can never drift apart.
+// Usage overview: KPI cards plus the interactive dashboard embedded inline —
+// the embed is the same /usage/dashboard document the ETL writes alongside this
+// snapshot, so the two faces share one pipeline and never drift apart.
 (() => {
   const $ = (s) => document.querySelector(s);
   const fmtMoney = (v) => v == null ? "—" : "$" + v.toFixed(v > 0 && v < 0.01 ? 4 : 2);
@@ -13,6 +13,8 @@
   const refreshBtn = $("#usageRefreshBtn");
   const feedback = $("#usageRefreshInfo");
   const empty = $("#usageUnavailable");
+  const dashFrame = $("#usageDashboardFrame");
+  let dashRO = null;
   const hasUsd = () => (D.kpi.codex_requests ?? (D.kpi.cost != null)) > 0;
   const hasCredits = () => (D.kpi.gateway_requests ?? (D.kpi.credit != null)) > 0;
 
@@ -42,6 +44,27 @@
     feedback.hidden = !message;
   }
 
+  // 看板 iframe：进入用量页且数据可用后才加载（data-src → src）；ETL 刷新后带
+  // 时间戳强拉重生成文件，避免读到旧的 usage_dashboard.html。看板模板自带控制台
+  // 深色主题，加载后按内容自适应高度，避免页中页滚动条。
+  function dashLoad(force) {
+    if (!dashFrame) return;
+    dashFrame.src = force ? `${dashFrame.dataset.src}?t=${Date.now()}` : dashFrame.dataset.src;
+  }
+  if (dashFrame) dashFrame.onload = () => {
+    let doc = null;
+    try { doc = dashFrame.contentDocument; } catch { return; }
+    if (!doc?.body) return;
+    const fit = () => {
+      const h = Math.max(doc.body.scrollHeight, doc.documentElement.scrollHeight);
+      dashFrame.style.height = `${Math.max(420, h)}px`;
+    };
+    fit();
+    dashRO?.disconnect();
+    dashRO = typeof ResizeObserver === "function" ? new ResizeObserver(fit) : null;
+    dashRO?.observe(doc.body);
+  };
+
   async function refresh(runEtl) {
     if (loading || (runEtl && !summary?.permissions?.usage_refresh)) return;
     loading = true;
@@ -65,6 +88,7 @@
         empty.hidden = true;
         $("#usageBody").hidden = false;
         renderKpis();
+        if (runEtl) dashLoad(true); else if (!dashFrame?.src) dashLoad();
       }
       if (runEtl) {
         const s = result.summary;

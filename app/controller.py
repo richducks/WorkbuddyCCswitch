@@ -5,6 +5,7 @@ only exposes non-identifying labels to the web console.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections import deque
 from datetime import datetime, timedelta, timezone
@@ -386,6 +388,100 @@ class Controller:
             except (OSError, ValueError):
                 time.sleep(1)
         return {"accounts": [], "updatedAt": 0}
+
+    def media_status(self) -> dict:
+        """Read-only health probe of the media panel over the compose network.
+
+        Non-fatal on any error: the console keeps rendering and the panel link
+        stays available even when the media service is down or rebuilding.
+        """
+        host = os.environ.get("WB2API_CONTAINER_NAME", "wb2api-panel")
+        status = {"panelUrl": "/panel/", "reachable": False, "healthy": 0, "total": 0}
+        conn = None
+        try:
+            conn = http.client.HTTPConnection(host, 7863, timeout=2)
+            conn.request("GET", "/healthz")
+            resp = conn.getresponse()
+            body = resp.read(2048).decode("utf-8", "replace")
+            if resp.status in (200, 503):
+                doc = json.loads(body)
+                if doc.get("service") == "workbuddy2api":
+                    status["reachable"] = True
+                    healthy, total = doc.get("healthy", 0), doc.get("total", 0)
+                    if isinstance(healthy, int) and isinstance(total, int) and 0 <= healthy <= total:
+                        status["healthy"], status["total"] = healthy, total
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+        return status
+
+    def media_proxy(self, *, method: str, resource: str, query_string: bytes,
+                    content_type: str, body: bytes):
+        """Proxy the media panel without exposing its API key to the browser."""
+        if "\\" in resource or any(segment in {".", ".."} for segment in resource.split("/")):
+            payload = json.dumps({"error": "媒体面板路径无效"}).encode("utf-8")
+            return 400, payload, {"Content-Type": "application/json; charset=utf-8"}
+        host = os.environ.get("WB2API_CONTAINER_NAME", "wb2api-panel")
+        config = Path(os.environ.get("WB2API_CONFIG", "/run/wb2api/config.json"))
+        api_key = json.loads(private_read(config))["api_key"]
+        target = "/panel/" + urllib.parse.quote(
+            resource, safe="/-._~!$&'()+,;=:@"
+        )
+        if query_string:
+            target += "?" + query_string.decode("ascii")
+        conn = http.client.HTTPConnection(host, 7863, timeout=30)
+        request_headers = {"Authorization": "Bearer " + api_key}
+        if content_type:
+            request_headers["Content-Type"] = content_type
+        try:
+            conn.request(method, target, body=body, headers=request_headers)
+            response = conn.getresponse()
+            payload = response.read()
+            if response.status == 401:
+                payload = json.dumps({"error": "媒体服务鉴权配置异常"}).encode("utf-8")
+                return 503, payload, {"Content-Type": "application/json; charset=utf-8"}
+            headers = {}
+            for name, value in response.getheaders():
+                lower = name.lower()
+                if lower not in {"content-type", "content-disposition", "content-security-policy"}:
+                    continue
+                if lower == "content-security-policy":
+                    # 面板以同源 iframe 内嵌于控制台；上游默认 frame-ancestors 'none'
+                    # 会让浏览器拒绝任何 iframe 渲染（媒体面板页因此空白）。
+                    # 仅将该指令放宽为 'self'，其余 CSP 指令原样透传。
+                    value = re.sub(r"frame-ancestors\s*[^;]*", "frame-ancestors 'self'", value)
+                headers[name] = value
+            return response.status, payload, headers
+        finally:
+            conn.close()
+
+    def media_mcp(self, *, method: str, body: bytes, content_type: str,
+                  forward_headers: dict):
+        """把 wb2api 的 MCP 端点透传到统一入口：Authorization 优先透传调用方凭据
+        （上游 wb2api 自行校验），缺省时才注入服务端密钥；会话与协议版本头双向保留。
+        MCP 长调用（生视频阻塞分钟级）远超面板代理的 30 秒，因此超时放宽到 900 秒。"""
+        host = os.environ.get("WB2API_CONTAINER_NAME", "wb2api-panel")
+        request_headers = {name: value for name, value in forward_headers.items() if value}
+        if not request_headers.get("Authorization"):
+            config = Path(os.environ.get("WB2API_CONFIG", "/run/wb2api/config.json"))
+            request_headers["Authorization"] = "Bearer " + json.loads(private_read(config))["api_key"]
+        if content_type:
+            request_headers["Content-Type"] = content_type
+        conn = http.client.HTTPConnection(host, 7863, timeout=900)
+        try:
+            conn.request(method, "/mcp", body=body, headers=request_headers)
+            response = conn.getresponse()
+            payload = response.read()
+            headers = {name: value for name, value in response.getheaders()
+                       if name.lower() in {"content-type", "mcp-session-id"}}
+            return response.status, payload, headers
+        finally:
+            conn.close()
 
     def status(self) -> dict:
         doc = self._status_doc()

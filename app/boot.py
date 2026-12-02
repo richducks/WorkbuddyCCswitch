@@ -84,8 +84,11 @@ def build_permissions_server(controller: Controller):
     except FileNotFoundError:
         bootstrap_password = None
     app = build_permissions_app(controller, WEB_DATA, bootstrap_password=bootstrap_password, bind_ip=HOST_BIND_IP)
+    # MCP 透传的长调用（生视频分钟级）期间连接无字节流动：channel_timeout 必须大于
+    # 最长调用时长，否则 waitress 会在 120 秒后掐断请求；线程数给并发面板+MCP 留余量。
     return create_server(app, host="0.0.0.0", port=int(os.environ.get("WEB_PORT", "8080")),
-                         max_request_body_size=1_000_000)
+                         max_request_body_size=1_000_000,
+                         threads=16, channel_timeout=960)
 
 
 def console_server(controller: Controller):

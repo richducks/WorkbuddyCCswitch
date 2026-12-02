@@ -272,33 +272,36 @@ HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WorkBuddy 用量看板</title>
 <style>
-  /* 主题变量由 Hermes ::preview 注入; 逗号后的值是独立打开时的 fallback */
+  /* 主题变量由 Hermes ::preview 注入; fallback 用控制台深色主题, 内嵌用量页与独立打开观感一致 */
   :root { --c1:#4e79a7; --c2:#f28e2b; --c3:#59a14f; --c4:#b07aa1; --c5:#9c755f; }
-  body { margin:0; color:var(--foreground, #1f2328); }
+  body { margin:0; color:var(--foreground, #e6edf3); background:#161b22; }
   .kpis { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
-  .kpi { flex:1 1 120px; background:var(--card, #ffffff); border:1px solid var(--border, #d8dce2); border-radius:8px; padding:10px 14px; }
+  .kpi { flex:1 1 120px; background:var(--card, #1c2330); border:1px solid var(--border, #30363d); border-radius:8px; padding:10px 14px; }
   .kpi .v { font-size:20px; font-weight:600; }
-  .kpi .k { font-size:11px; color:var(--muted-foreground, #6b7280); margin-top:2px; }
-  .kpi .d { font-size:10.5px; color:var(--muted-foreground, #6b7280); margin-top:3px; }
-  .kpi .d b { color:var(--foreground, #1f2328); }
-  .card { background:var(--card, #ffffff); border:1px solid var(--border, #d8dce2); border-radius:8px; padding:12px 14px 8px; margin-bottom:14px; }
+  .kpi .k { font-size:11px; color:var(--muted-foreground, #8b949e); margin-top:2px; }
+  .kpi .d { font-size:10.5px; color:var(--muted-foreground, #8b949e); margin-top:3px; }
+  .kpi .d b { color:var(--foreground, #e6edf3); }
+  .card { background:var(--card, #1c2330); border:1px solid var(--border, #30363d); border-radius:8px; padding:12px 14px 8px; margin-bottom:14px; }
   .card h3 { margin:0 0 2px; font-size:14px; }
-  .sub { font-size:11px; color:var(--muted-foreground, #6b7280); margin-bottom:6px; }
+  .sub { font-size:11px; color:var(--muted-foreground, #8b949e); margin-bottom:6px; }
   svg { display:block; width:100%; }
-  .legend { display:flex; gap:12px; flex-wrap:wrap; font-size:11px; color:var(--muted-foreground, #6b7280); margin:2px 0 4px; }
+  .legend { display:flex; gap:12px; flex-wrap:wrap; font-size:11px; color:var(--muted-foreground, #8b949e); margin:2px 0 4px; }
   .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
-  #tip { position:fixed; display:none; z-index:9; pointer-events:none; background:var(--card, #ffffff);
-         border:1px solid var(--border, #d8dce2); border-radius:6px; padding:6px 9px; font-size:12px;
-         color:var(--foreground, #1f2328); box-shadow:0 2px 10px rgba(0,0,0,.18); max-width:260px; }
-  .meta { font-size:11px; color:var(--muted-foreground, #6b7280); padding:2px 2px 8px; line-height:1.6; }
+  .pies { display:flex; gap:14px; flex-wrap:wrap; }
+  .piebox { flex:1 1 300px; min-width:280px; }
+  .piebox h4 { margin:0 0 4px; font-size:12px; font-weight:600; }
+  #tip { position:fixed; display:none; z-index:9; pointer-events:none; background:var(--card, #1c2330);
+         border:1px solid var(--border, #30363d); border-radius:6px; padding:6px 9px; font-size:12px;
+         color:var(--foreground, #e6edf3); box-shadow:0 2px 10px rgba(0,0,0,.18); max-width:260px; }
+  .meta { font-size:11px; color:var(--muted-foreground, #8b949e); padding:2px 2px 8px; line-height:1.6; }
   code { font-size:11px; }
 </style>
 </head>
 <body>
 <div class="kpis" id="kpis"></div>
-<div class="card"><h3>每日成本与请求量</h3><div class="sub">上带 = WorkBuddy 链成本($) 柱 + 虚线7日均线 + 橙线请求次数 · 下带 = 网关链用量(点数) 柱 · 白框 = 全程最高 3 天 · 虚竖线 = 网关链接入日(此前无数据, 非零用量)</div><div id="chDaily"></div><div id="chDailyG"></div></div>
-<div class="card"><h3>每日成本按模型构成</h3><div class="sub" id="modelSub"></div><div class="legend" id="modelLegend"></div><div id="chModel"></div><div id="chModelG"></div></div>
-<div class="card"><h3>时段分布(全程汇总)</h3><div class="sub">上带 = WorkBuddy 链成本($) + 橙线请求次数 · 下带 = 网关链用量(点数)</div><div id="chHour"></div><div id="chHourG"></div></div>
+<div class="card"><h3>每日成本与请求量</h3><div class="sub">上带 = WorkBuddy 链成本($) 柱 + 虚线7日均线 + 橙线请求次数 · 下带 = 网关链用量(点数) 柱 · 白框 = 全程最高 3 天 · 虚竖线 = 网关链接入日(此前无数据, 非零用量) · 点击日期柱穿透该日</div><div id="chDaily"></div><div id="chDailyG"></div></div>
+<div class="card"><h3>每日成本按模型构成</h3><div class="sub" id="modelSub"></div><div class="legend" id="modelLegend"></div><div id="chModel"></div><div id="chModelG"></div><div id="pieWrap" style="display:none"><div class="sub" id="pieSub"></div><div class="pies"><div class="piebox" id="chPieCodex"></div><div class="piebox" id="chPieGw"></div></div></div></div>
+<div class="card"><h3 id="hourTitle">时段分布(全程汇总)</h3><div class="sub" id="hourSub">上带 = WorkBuddy 链成本($) + 橙线请求次数 · 下带 = 网关链用量(点数) · 点击上方日期柱穿透到该日</div><div id="chHour"></div><div id="chHourG"></div></div>
 <div class="card"><h3>星期 × 时段热力图</h3><div class="sub" id="heatSub">每格 = 星期几 × 小时(北京时间), 如「周三 14:00–14:59」的请求次数(两链合计) · 颜色越深次数越多, 空格 = 0 次, 白框 = 最忙时段 · 悬停看该格次数占比与两种成本, 右侧为当天合计</div><div id="chHeat"></div></div>
 <div class="card"><h3>缓存命中率(按天)</h3><div class="sub" id="cacheSub">缓存读 tokens ÷ (缓存读 + 未缓存输入), 两链合并 — 越高越省, 掉下去通常是长间隔后冷启动</div><div id="chCache"></div></div>
 <div class="card"><h3>请求失败率(按天)</h3><div class="sub">HTTP 状态 ≥400 或带错误记录(含 incomplete) ÷ 当天请求数(两链合计) · 悬停看分链失败数</div><div id="chErr"></div></div>
@@ -307,9 +310,14 @@ HTML = r"""<!DOCTYPE html>
 <div id="tip"></div>
 <script>
 const D = __DATA__;
+let SEL = { day: null }; // 穿透选中日: null = 全程汇总; 点击任一日期柱后为该日 (时段分布/模型饼图跟随)
 const NS = "http://www.w3.org/2000/svg";
-const COLORS = ["var(--c1)","var(--c2)","var(--c3)","var(--c4)","var(--c5)"];
-const MUTED = "var(--muted-foreground, #6b7280)", GRID = "var(--border, #d8dce2)", FG = "var(--foreground, #1f2328)", ACC = "var(--accent, #4e79a7)";
+const COLORS = ["var(--c1)","var(--c2)","var(--c3)","var(--c4)","var(--c5)",
+  "#e69f00","#56b4e9","#009e73","#cc79a7","#f0e442"]; // 后 5 个为 Okabe-Ito 扩展色
+// 单链模型总数可超调色板长度 (网关链 18 个): 前 10 个用固定色, 其余按模型序号走 47° 色环补足;
+// 按序号而非出现位置取色, 保证同一模型在堆叠柱/饼图/图例三处颜色恒定且互不重复
+const colorAt = i => i >= 0 && i < COLORS.length ? COLORS[i] : `hsl(${(i * 47 % 360 + 360) % 360} 62% 52%)`;
+const MUTED = "var(--muted-foreground, #8b949e)", GRID = "var(--border, #30363d)", FG = "var(--foreground, #e6edf3)", ACC = "var(--accent, #4e79a7)";
 const $ = s => document.querySelector(s);
 const fmtMoney = v => v == null || !v ? "-" : "$" + (v >= 100 ? v.toFixed(0) : v.toFixed(2));
 const fmtCredit = v => v == null || !v ? "-" : (v >= 1000 ? Math.round(v).toLocaleString("en-US") : v.toFixed(1)) + " 点";
@@ -408,6 +416,12 @@ function drawDailyBand(sel, valKey, fmt, barColor, opts) {
                      height: Math.max(mt + ph - yV(o.v), 0.5) + 3,
                      fill: "none", stroke: FG, "stroke-width": 1.2, rx: 2.5 }, svg);
       });
+  // 穿透选中日: 半透明背景列 (画在柱后方, 不遮挡数据)
+  if (SEL.day) {
+    const si = days.findIndex(d => d.day === SEL.day);
+    if (si >= 0)
+      el("rect", { x: ml + band * si, y: mt, width: band, height: ph, fill: ACC, "fill-opacity": 0.12, rx: 2 }, svg);
+  }
   const topNote = d => d._top ? `全程第${d._top}高 · ` : "";
   const gwNote = d => opts.startDay && d.day < opts.startDay ? "未接入" : `<b>${fmtCredit(d.credit)}</b>`;
   days.forEach((d, i) => {
@@ -431,7 +445,9 @@ function drawDailyBand(sel, valKey, fmt, barColor, opts) {
   // 悬停列: 两链合计一并列出
   days.forEach((d, i) => {
     const hit = el("rect", { x: ml + band * i, y: mt, width: band, height: ph, fill: "transparent" }, svg);
-    bindTip(hit, `<b>${d.day}</b>${d.partial ? " · 数据不完整" : ""}<br>${topNote(d)}WorkBuddy <b>${fmtMoney(d.cost)}</b> · 网关 ${gwNote(d)}<br>${fmtInt(d.req)} 次`);
+    bindTip(hit, `<b>${d.day}</b>${d.partial ? " · 数据不完整" : ""}<br>${topNote(d)}WorkBuddy <b>${fmtMoney(d.cost)}</b> · 网关 ${gwNote(d)}<br>${fmtInt(d.req)} 次<br>点击穿透该日`);
+    hit.style.cursor = "pointer";
+    hit.addEventListener("click", () => toggleDay(d.day));
   });
 }
 // 堆叠柱带: 按 key 取每段的值
@@ -457,6 +473,12 @@ function drawStackBand(sel, partsKey, valKey, fmt, legendBox, chainName) {
         .textContent = `${startDay.slice(5)} 起接入`;
     }
   }
+  // 穿透选中日: 半透明背景列 (画在分段柱后方)
+  if (SEL.day) {
+    const si = days.findIndex(d => d.day === SEL.day);
+    if (si >= 0)
+      el("rect", { x: ml + band * si, y: mt, width: band, height: ph, fill: ACC, "fill-opacity": 0.12, rx: 2 }, svg);
+  }
   days.forEach((d, i) => {
     const x = ml + band * i + (band - bw) / 2;
     let acc = 0;
@@ -464,7 +486,7 @@ function drawStackBand(sel, partsKey, valKey, fmt, legendBox, chainName) {
     segs.forEach(p => {
       const y1 = yV(acc), y2 = yV(acc + p[valKey]);
       const r = el("rect", { x, y: y2, width: bw, height: Math.max(y1 - y2, 0.4),
-        fill: COLORS[names.indexOf(p.model) >= 0 ? names.indexOf(p.model) : p.j % 5],
+        fill: colorAt(names.indexOf(p.model)),
         rx: 0, "fill-opacity": d.partial ? 0.45 : 0.9 }, svg);
       bindTip(r, `<b>${d.day}</b><br>${escapeHtml(p.model)}: ${fmt(p[valKey])}`);
       acc += p[valKey];
@@ -472,7 +494,9 @@ function drawStackBand(sel, partsKey, valKey, fmt, legendBox, chainName) {
     if (acc > 0) {
       const hit = el("rect", { x: ml + band * i, y: mt, width: band, height: ph, fill: "transparent" }, svg);
       bindTip(hit, `<b>${d.day}</b>${d.partial ? " · 数据不完整" : ""}<br>合计 <b>${fmt(acc)}</b><br>` +
-        segs.map(p => `${escapeHtml(p.model)} ${fmt(p[valKey])}`).join("<br>"));
+        segs.map(p => `${escapeHtml(p.model)} ${fmt(p[valKey])}`).join("<br>") + "<br>点击穿透该日");
+      hit.style.cursor = "pointer";
+      hit.addEventListener("click", () => toggleDay(d.day));
     }
     if (i % step === 0 || i === n - 1)
       el("text", { x: x + bw / 2, y: mt + ph + 14, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg).textContent = d.label;
@@ -481,7 +505,7 @@ function drawStackBand(sel, partsKey, valKey, fmt, legendBox, chainName) {
     const box = $(legendBox);
     if (box.dataset[chainName] !== "1") {
       box.insertAdjacentHTML("beforeend", names.map((m, i) =>
-        `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${escapeHtml(m)}</span>`).join(""));
+        `<span><i style="background:${colorAt(i)}"></i>${escapeHtml(m)}</span>`).join(""));
       box.dataset[chainName] = "1";
     }
   }
@@ -513,7 +537,7 @@ function renderKpis() {
   ];
   box.innerHTML = items.map(([v, t, d]) => `<div class="kpi"><div class="v">${v}</div><div class="k">${t}</div>${d || ""}</div>`).join("");
   const gwModels = k.models.filter(m => m.chain === "gateway").length;
-  $("#modelSub").textContent = `上带 = WorkBuddy 链($) · 下带 = 网关链(点数, ${gwModels} 个模型)`;
+  $("#modelSub").textContent = `上带 = WorkBuddy 链($) · 下带 = 网关链(点数, ${gwModels} 个模型) · 点击日期柱看当日模型占比饼图`;
   $("#meta").textContent = k.requests
     ? `数据范围 ${k.range} (UTC+8) · 截至 ${k.max_dt} · 生成于 ${D.generated} · 浅色日期的数据可能不完整`
     : "尚无用量记录。";
@@ -529,12 +553,25 @@ function renderModel() {
   drawStackBand("#chModel", "parts", "cost", fmtMoney, "#modelLegend", "codex");
   drawStackBand("#chModelG", "credit_parts", "credit", fmtCredit, "#modelLegend", "gateway");
 }
-// 图3: 时段分布双带
+// 图3: 时段分布双带 — 全程汇总, 或点击上方日期柱后穿透的当日 0-23 分布
+function hourRows(ds) {
+  // 全程: D.hourly 已补零; 当日: day_detail.hours 为稀疏表 [时, 值, 次], 缺时补零; 两链单位不同, 各填各的列
+  if (!ds) return D.hourly;
+  const rows = Array.from({ length: 24 }, (_, h) => ({ hour: h, req: 0, cost: 0, credit: 0 }));
+  const det = (D.day_detail || {})[ds];
+  if (det) ["codex", "gateway"].forEach(chain => {
+    const key = chain === "codex" ? "cost" : "credit";
+    (det.hours[chain] || []).forEach(([h, v, req]) => { rows[h].req += req; rows[h][key] = v; });
+  });
+  return rows;
+}
 function renderHour() {
-  const hs = D.hourly, H = 200;
+  const ds = SEL.day, hs = hourRows(ds), H = 200;
+  const dayInfo = ds ? D.days.find(d => d.day === ds) : null;
+  const allZero = ds ? hs.every(h => !h.req) : false;
   function band(sel, valKey, fmt, color, reqLine) {
     const f = frame(sel, H, reqLine ? 44 : 10), { svg, ml, mt, pw, ph } = f;
-    const maxV = niceMax(Math.max(...hs.map(h => h[valKey]), 0.1));
+    const maxV = niceMax(Math.max(...hs.map(h => h[valKey]), allZero ? 1 : 0.1));
     const yV = v => mt + ph - (v / maxV) * ph;
     f.owner = svg;
     yGrid(f, yV, Array.from({length: 5}, (_, i) => maxV * i / 4), fmt, ml, pw);
@@ -559,11 +596,87 @@ function renderHour() {
     });
     hs.forEach((h, i) => {
       const hit = el("rect", { x: ml + pw / 24 * i, y: mt, width: pw / 24, height: ph, fill: "transparent" }, svg);
-      bindTip(hit, `<b>${String(h.hour).padStart(2, "0")}:00 时段(全程)</b><br>WorkBuddy <b>${fmtMoney(h.cost)}</b> · 网关 <b>${fmtCredit(h.credit)}</b><br>${fmtInt(h.req)} 次`);
+      bindTip(hit, `<b>${String(h.hour).padStart(2, "0")}:00 时段(${ds ? "当日" : "全程"})</b><br>WorkBuddy <b>${fmtMoney(h.cost)}</b> · 网关 <b>${fmtCredit(h.credit)}</b><br>${fmtInt(h.req)} 次`);
     });
   }
   band("#chHour", "cost", fmtMoney, ACC, true);
   band("#chHourG", "credit", fmtCredit, "var(--c4)", false);
+  const ht = $("#hourTitle");
+  if (ht) ht.textContent = ds ? `时段分布 · ${ds}` : "时段分布(全程汇总)";
+  const hsub = $("#hourSub");
+  if (hsub) hsub.textContent = (ds
+    ? `${dayInfo && dayInfo.partial ? "当日数据可能不完整 · " : ""}${allZero ? "当日无请求记录 · " : ""}再次点击同一日期柱返回全程汇总`
+    : "点击上方「每日成本」「每日模型构成」图中的日期柱, 穿透到该日分布")
+    + " · 上带 = WorkBuddy 链成本($) + 橙线请求次数 · 下带 = 网关链用量(点数)";
+}
+// 文本超出 viewBox 宽度时整体压缩 (长模型名标签), 避免被 SVG 裁剪
+function fitText(t, vbW) {
+  try {
+    const maxW = vbW - +t.getAttribute("x") - 3;
+    if (t.getComputedTextLength() > maxW) {
+      t.setAttribute("textLength", maxW);
+      t.setAttribute("lengthAdjust", "spacingAndGlyphs");
+    }
+  } catch (e) { /* 元素未渲染时量宽失败则跳过 */ }
+}
+// 图3b(穿透): 选中日模型占比饼图 — 两链各一饼, 按本链成本单位算占比 (两种单位不混算)
+function renderPie() {
+  const ds = SEL.day, wrap = $("#pieWrap");
+  if (!wrap) return;
+  // 只切可见性与清空两个 piebox —— 不能动 wrap 自身的 innerHTML, 否则静态的 pieSub/.pies 结构被销毁
+  if (!ds) { wrap.style.display = "none"; return; }
+  const det = (D.day_detail || {})[ds] || {};
+  const partial = (D.days.find(d => d.day === ds) || {}).partial;
+  wrap.style.display = "";
+  $("#pieSub").textContent = `${ds} 各模型占比 (按本链成本单位)${partial ? " · 当日数据可能不完整" : ""} · 悬停扇区看明细 · 再次点击同一日期柱返回全程`;
+  [["#chPieCodex", "codex", "WorkBuddy 链 · 占比按 $", fmtMoney],
+   ["#chPieGw", "gateway", "网关链 · 占比按 点数", fmtCredit]].forEach(([sel, chain, title, fmt]) => {
+    const box = $(sel);
+    box.innerHTML = `<h4>${title} · ${ds.slice(5)}</h4>`;
+    const entries = (det.models[chain] || []).map(([model, v, req]) => ({ model, v, req })).filter(p => p.v > 0);
+    const total = entries.reduce((a, p) => a + p.v, 0);
+    if (!entries.length || total <= 0) {
+      box.insertAdjacentHTML("beforeend", `<div class="sub">当日无记录</div>`);
+      return;
+    }
+    // 扇区颜色与堆叠柱/图例一致: 按模型在本链模型表中的序号取色
+    const names = D.kpi.models.filter(m => m.chain === chain).map(m => m.model);
+    const colorOf = (p) => colorAt(names.indexOf(p.model));
+    const w = Math.max(box.clientWidth || 0, 300), h = 150, cx = 78, cy = 78, r = 58;
+    const svg = el("svg", { viewBox: `0 0 ${w} ${h}`, height: h }, box);
+    let a0 = -Math.PI / 2;
+    entries.forEach((p, j) => {
+      const frac = p.v / total, a1 = a0 + frac * 2 * Math.PI;
+      const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
+      const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+      const seg = frac >= 0.9999
+        ? el("circle", { cx, cy, r, fill: colorOf(p, j), "fill-opacity": 0.9 }, svg)
+        : el("path", { d: `M${cx},${cy} L${x0},${y0} A${r},${r} 0 ${frac > 0.5 ? 1 : 0} 1 ${x1},${y1} Z`,
+                       fill: colorOf(p, j), "fill-opacity": 0.9, stroke: "var(--card, #1c2330)", "stroke-width": 1 }, svg);
+      bindTip(seg, `<b>${escapeHtml(p.model)}</b><br>${fmt(p.v)} · ${fmtInt(p.req)} 次 · 占 <b>${(frac * 100).toFixed(1)}%</b>`);
+      a0 = a1;
+    });
+    // 右侧图例: 模型 · 占比 · 数值 · 次数
+    const lh = Math.min(18, 110 / Math.max(entries.length, 1));
+    const y0l = cy - (entries.length - 1) * lh / 2;
+    entries.forEach((p, j) => {
+      const y = y0l + j * lh;
+      el("rect", { x: cx + r + 16, y: y - 8, width: 10, height: 10, rx: 2, fill: colorOf(p, j) }, svg);
+      const nm = p.model.length > 22 ? p.model.slice(0, 21) + "…" : p.model;
+      const t = el("text", { x: cx + r + 31, y, "font-size": 11, fill: FG }, svg);
+      t.textContent = `${nm} ${(p.v / total * 100).toFixed(1)}% · ${fmt(p.v)} · ${p.req}次`;
+      fitText(t, w);
+    });
+    const totReq = entries.reduce((a, p) => a + p.req, 0);
+    const tSum = el("text", { x: cx + r + 16, y: cy + (entries.length - 1) * lh / 2 + 22, "font-size": 11, "font-weight": 600, fill: FG }, svg);
+    tSum.textContent = `合计 ${fmt(total)} · ${fmtInt(totReq)} 次`;
+    fitText(tSum, w);
+  });
+}
+// 穿透交互: 点击任一日期柱 → 时段分布与模型饼图跟随该日; 再点同一柱返回全程
+function toggleDay(ds) {
+  SEL.day = SEL.day === ds ? null : ds;
+  renderDaily(); renderModel(); renderHour(); renderPie();
 }
 // 图4: 星期×时段热力图 (颜色=请求数, 两链成本单位不同不能混着上色; rows=[次数,美元,点数])
 // 分母归一: 各星期在覆盖区间内出现次数不同(如 周四×5 vs 周一×3), 颜色与格内数字一律用
@@ -750,7 +863,7 @@ function renderLat() {
   });
 }
 
-function renderAll() { renderKpis(); renderDaily(); renderModel(); renderHour(); renderHeat(); renderCache(); renderErr(); renderLat(); }
+function renderAll() { renderKpis(); renderDaily(); renderModel(); renderHour(); renderPie(); renderHeat(); renderCache(); renderErr(); renderLat(); }
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(renderAll, 150); });
 renderAll();
 </script>

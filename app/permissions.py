@@ -4,7 +4,7 @@ from __future__ import annotations
 import secrets
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, redirect, render_template_string, request, session, url_for
+from flask import Flask, Response, abort, jsonify, redirect, render_template_string, request, session, url_for
 from flask_appbuilder import AppBuilder, IndexView, expose
 from flask_appbuilder.const import AUTH_DB
 from flask_appbuilder.models.sqla.base import SQLA
@@ -38,6 +38,7 @@ INITIAL_PASSWORD_BANNER = (
 )
 PERMISSIONS = {
     ("GET", "summary"): "status",
+    ("GET", "media/status"): "media",
     ("GET", "usage"): "status",
     ("POST", "usage/refresh"): "usage_refresh",
     ("GET", "session"): "accounts",
@@ -152,6 +153,10 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
         SESSION_COOKIE_HTTPONLY=True,
         LOGOUT_REDIRECT_URL="/login/",
         MAX_CONTENT_LENGTH=1_000_000,
+        # 控制台页面的 CSRF token 由 GET / 渲染进 meta，前端不会自动轮换；
+        # 默认 3600s 过期会让开着超一小时的页面所有 POST（备注/移动/签到等）
+        # 全部 400。生命周期跟随 session cookie 即可，token 单独过期反而制造假故障。
+        WTF_CSRF_TIME_LIMIT=None,
     )
     @app.before_request
     def use_chinese_locale():
@@ -159,7 +164,7 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
             session["locale"] = "zh"
 
     db = SQLA(app)
-    CSRFProtect(app)
+    csrf = CSRFProtect(app)
     with app.app_context():
         builder = AppBuilder(app, db.session, indexview=SecurityIndex, security_manager_class=ConsoleSecurityManager)
         _initialize(builder, db, bootstrap_password, bind_ip)
@@ -259,6 +264,14 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
             {"Content-Type": "text/javascript; charset=utf-8"},
         )
 
+    @app.get("/vendor/vue.global.prod.js")
+    def vue_runtime_script():
+        # 导航等页面骨架由本地打包的 Vue 3 运行时驱动；随镜像内置，不依赖 CDN。
+        return (
+            (STATIC / "vendor" / "vue.global.prod.js").read_text(encoding="utf-8"), 200,
+            {"Content-Type": "text/javascript; charset=utf-8"},
+        )
+
     @app.get("/usage/dashboard")
     def usage_dashboard_page():
         # 交互式看板 HTML 由控制台刷新所跑的 ETL 写入 WEB_DATA；与本页 /api/usage
@@ -270,7 +283,9 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
         hint = ("<!doctype html><meta charset='utf-8'><title>用量看板</title>"
                 "<p style=\"font:15px/1.6 sans-serif;padding:2rem\">"
                 "看板尚未生成：回到控制台「用量复盘」点击「刷新数据」，成功后再打开本页。</p>")
-        headers = {"Content-Type": "text/html; charset=utf-8"}
+        # 用量页通过 iframe 内嵌本页；ETL 重生成后前端用 ?t= 强拉，no-store 保证
+        # 任何入口（内嵌 / 全屏标签）都拿到最新生成结果而非浏览器缓存。
+        headers = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
         try:
             page = (WEB_DATA / "usage_dashboard.html").read_text(encoding="utf-8")
         except OSError:
@@ -278,6 +293,54 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
         if "__DATA__" in page or "<html" not in page[:512].lower():
             return hint, 404, headers
         return page, 200, headers
+
+    @app.route("/panel/", defaults={"resource": ""},
+               methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+    @app.route("/panel/<path:resource>",
+               methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+    def media_panel(resource):
+        if not current_user.is_authenticated or not current_user.is_active:
+            if resource.startswith("api/"):
+                return jsonify(error="请先登录主控制台"), 403
+            return redirect(url_for("AuthDBView.login", next=request.full_path))
+        if not allowed("media"):
+            abort(403)
+        if request.method not in {"GET", "HEAD"}:
+            if request.headers.get("Origin") != request.host_url.rstrip("/"):
+                return jsonify(error="跨站请求被拒绝"), 403
+        status, body, headers = controller.media_proxy(
+            method=request.method,
+            resource=resource,
+            query_string=request.query_string,
+            content_type=request.content_type or "",
+            body=request.get_data(cache=False),
+        )
+        return Response(body, status=status, headers=headers)
+
+    # 上游面板没有主控制台的 CSRF token；会话、media 权限和严格同源校验在上方执行。
+    csrf.exempt(media_panel)
+
+    @app.route("/mcp", methods=["GET", "POST", "DELETE", "OPTIONS"])
+    def media_mcp():
+        # 统一入口：把 wb2api 的 MCP 端点透传到 18080。调用方是本机程序（Hermes MCP 客户端），
+        # 不是浏览器，因此不要求控制台登录、不做同源校验；鉴权完全由上游 wb2api 校验
+        # Authorization（Hermes 配置自带 Bearer），缺省时服务端注入内部密钥兜底。
+        if not request.headers.get("Authorization"):
+            return jsonify(error="缺少媒体网关访问密钥"), 401
+        status, body, headers = controller.media_mcp(
+            method=request.method,
+            body=request.get_data(cache=False),
+            content_type=request.content_type or "",
+            forward_headers={
+                "Authorization": request.headers.get("Authorization") or "",
+                "Accept": request.headers.get("Accept") or "",
+                "Mcp-Session-Id": request.headers.get("Mcp-Session-Id") or "",
+                "MCP-Protocol-Version": request.headers.get("MCP-Protocol-Version") or "",
+            },
+        )
+        return Response(body, status=status, headers=headers)
+
+    csrf.exempt(media_mcp)
 
     @app.route("/api/<path:resource>", methods=["GET", "POST"])
     def api(resource):
