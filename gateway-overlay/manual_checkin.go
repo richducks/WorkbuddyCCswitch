@@ -41,9 +41,16 @@ func accountAutomaticCheckinEnabled(target checkinTarget) bool {
 
 func manualCheckinReady(p *checkinRecord, target checkinTarget, now time.Time) bool {
 	start, _, _ := checkinWindows(now)
-	return target.eligible && p != nil && (p.Status == "pending" || p.Status == "missed") &&
-		p.Attempts == 0 && p.LastAt == 0 && (p.StartupAt == 0 || !accountAutomaticCheckinEnabled(target)) &&
-		now.Before(start.Add(16*time.Hour-40*time.Second))
+	if !target.eligible || p == nil || !now.Before(start.Add(16*time.Hour-40*time.Second)) {
+		return false
+	}
+	// Automatic retries still stop at the original limit. A failed attempt may
+	// be retried explicitly from the console while the same-day window is open.
+	if p.Status == "failed" {
+		return p.Attempts > 0
+	}
+	return (p.Status == "pending" || p.Status == "missed") && p.Attempts == 0 && p.LastAt == 0 &&
+		(p.StartupAt == 0 || !accountAutomaticCheckinEnabled(target))
 }
 
 // Use the same lock, attempt journal and upstream worker as automatic check-in.
@@ -65,12 +72,13 @@ func (s *dailyCheckinScheduler) claimCheckin(target checkinTarget, observedDay s
 		return checkinJob{}, http.StatusConflict
 	}
 	automatic := observedDay != ""
-	if automatic && (observedDay != date || !accountAutomaticCheckinEnabled(target) ||
+	if automatic && (observedDay != date || !accountAutomaticCheckinEnabled(target) || p.Status == "failed" ||
 		(p.Status == "pending" && p.FirstAt > now.UnixMilli())) {
 		return checkinJob{}, http.StatusConflict
 	}
 	trace := newTraceID()
-	p.Attempts, p.Status, p.LastAt = 1, "running", now.UnixMilli()
+	attempt := p.Attempts + 1
+	p.Attempts, p.Status, p.LastAt = attempt, "running", now.UnixMilli()
 	p.StartupAt = 0
 	p.Message = "正在手动签到"
 	if automatic {
@@ -79,7 +87,7 @@ func (s *dailyCheckinScheduler) claimCheckin(target checkinTarget, observedDay s
 	if !s.saveLocked(trace) {
 		return checkinJob{}, http.StatusServiceUnavailable
 	}
-	return checkinJob{key: target.key, date: date, attempt: 1, end: now.Add(40 * time.Second),
+	return checkinJob{key: target.key, date: date, attempt: attempt, end: now.Add(40 * time.Second),
 		account: target.account, trace: trace, started: now}, http.StatusOK
 }
 

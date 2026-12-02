@@ -80,10 +80,84 @@ func TestManualCheckinUsesExistingScheduler(t *testing.T) {
 			if s.doc.Plans[other].Status != "pending" || s.doc.Plans[other].Attempts != 0 {
 				t.Fatal("other account changed")
 			}
-			if post().Code != http.StatusConflict || calls != 1 {
-				t.Fatal("duplicate went upstream")
+			if tc.want == "success" {
+				if post().Code != http.StatusConflict || calls != 1 {
+					t.Fatal("duplicate went upstream")
+				}
+			} else if !s.view(target, now).ManualReady || p.Attempts != 1 {
+				t.Fatal("failed attempt must remain manually retryable")
 			}
 		})
+	}
+}
+
+func TestManualCheckinFailedAttemptsCanBeRetriedAndReloaded(t *testing.T) {
+	now := time.Date(2026, 1, 2, 8, 15, 0, 0, checkinZone)
+	_, retry, _ := checkinWindows(now)
+	stateFile := filepath.Join(t.TempDir(), "checkin-state.json")
+	target := checkinTarget{key: strings.Repeat("a", 64), account: &Account{}, supported: true, eligible: true}
+	other := strings.Repeat("b", 64)
+	s := newDailyCheckinScheduler(stateFile)
+	s.now = func() time.Time { return now }
+	s.loaded = true
+	s.doc = checkinDocument{Schema: 1, Date: checkinDay(now), Plans: map[string]*checkinRecord{
+		target.key: {Status: "pending", FirstAt: now.UnixMilli(), RetryAt: retry.UnixMilli()},
+		other:      {Status: "pending", FirstAt: now.UnixMilli(), RetryAt: retry.UnixMilli()},
+	}}
+	calls := 0
+	s.perform = func(ctx context.Context, account *Account, _ string) (string, error) {
+		calls++
+		raw, err := os.ReadFile(stateFile)
+		var saved checkinDocument
+		if err != nil || json.Unmarshal(raw, &saved) != nil || saved.Plans[target.key].Attempts != calls || saved.Plans[target.key].Status != "running" {
+			t.Fatal("retry attempt was not persisted before upstream")
+		}
+		return "", errors.New("offline")
+	}
+	h := manualCheckinHandler(context.Background(), s, func(string) (checkinTarget, bool) { return target, true })
+	post := func(handler http.Handler) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/checkin?file=workbuddy2.json", nil)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	for attempt := 1; attempt <= 3; attempt++ {
+		if !s.view(target, now).ManualReady {
+			t.Fatalf("attempt %d was not offered for manual retry", attempt+1)
+		}
+		w := post(h)
+		var result struct{ Status string }
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Status != "failed" {
+			t.Fatalf("attempt %d returned %d: %s", attempt, w.Code, w.Body)
+		}
+		if got := s.doc.Plans[target.key].Attempts; got != attempt {
+			t.Fatalf("attempt count = %d, want %d", got, attempt)
+		}
+		if s.doc.Plans[other].Status != "pending" || s.doc.Plans[other].Attempts != 0 {
+			t.Fatal("retry changed another account")
+		}
+	}
+	if jobs := s.planAndClaim(now, []checkinTarget{target}, false); len(jobs) != 0 {
+		t.Fatal("manual retries beyond the original limit re-enabled automatic retries")
+	}
+
+	restarted := newDailyCheckinScheduler(stateFile)
+	restarted.now = func() time.Time { return now }
+	restarted.perform = func(context.Context, *Account, string) (string, error) { return "ok", nil }
+	restartedHandler := manualCheckinHandler(context.Background(), restarted, func(string) (checkinTarget, bool) { return target, true })
+	w := post(restartedHandler)
+	var result struct{ Status string }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Status != "success" {
+		t.Fatalf("reloaded fourth attempt returned %d: %s", w.Code, w.Body)
+	}
+	if restarted.blocked || restarted.doc.Plans[target.key].Attempts != 4 {
+		t.Fatal("valid repeated manual attempts were rejected after restart")
+	}
+	if restarted.view(target, now).ManualReady || post(restartedHandler).Code != http.StatusConflict {
+		t.Fatal("successful account became eligible for another attempt")
+	}
+	if restarted.doc.Plans[other].Status != "pending" || restarted.doc.Plans[other].Attempts != 0 {
+		t.Fatal("reload changed another account")
 	}
 }
 

@@ -1,5 +1,5 @@
 diff --git a/checkin.go b/checkin.go
-index 64b19e8..01926cf 100644
+index 64b19e8..f7770a8 100644
 --- a/checkin.go
 +++ b/checkin.go
 @@ -26,12 +26,13 @@ var checkinZone = time.FixedZone("UTC+8", 8*60*60)
@@ -22,6 +22,27 @@ index 64b19e8..01926cf 100644
  }
  
  // Only hashes and fixed status messages are saved; never save UID/token/nickname.
+@@ -173,7 +174,7 @@ func (s *dailyCheckinScheduler) loadLocked() {
+ 		_, keyErr := hex.DecodeString(key)
+ 		validState := p != nil && (p.Status == "pending" || p.Status == "running" ||
+ 			p.Status == "success" || p.Status == "failed" || p.Status == "missed")
+-		if keyErr != nil || len(key) != 64 || !validState || p.Attempts < 0 || p.Attempts > 2 ||
++		if keyErr != nil || len(key) != 64 || !validState || p.Attempts < 0 ||
+ 			p.FirstAt < start.UnixMilli() || p.FirstAt >= retry.UnixMilli() ||
+ 			p.RetryAt < retry.UnixMilli() || p.RetryAt >= end.UnixMilli() ||
+ 			(p.StartupAt != 0 && (p.StartupAt < start.UnixMilli() || p.StartupAt >= dayEnd.UnixMilli())) ||
+@@ -266,9 +267,9 @@ func (s *dailyCheckinScheduler) planAndClaim(now time.Time, targets []checkinTar
+ 			if p.StartupAt != 0 && !now.Before(start) {
+ 				s.doc.LastStartupAt = max(s.doc.LastStartupAt, now.UnixMilli())
+ 			}
+-			if p.Attempts == 2 {
++			if p.Attempts >= 2 {
+ 				p.RetryEnd = true
+-				p.Message += "；今日已用完两次尝试"
++				p.Message += "；自动重试已结束，仍可手动重试"
+ 			}
+ 			dirty = true
+ 		}
 @@ -277,11 +278,15 @@ func (s *dailyCheckinScheduler) planAndClaim(now time.Time, targets []checkinTar
  	var jobs []checkinJob
  	var eligible []checkinTarget
@@ -53,6 +74,24 @@ index 64b19e8..01926cf 100644
  		if p.Status == "pending" && p.Attempts == 0 {
  			pending = append(pending, t)
  		}
+@@ -506,14 +516,14 @@ func (s *dailyCheckinScheduler) runJob(ctx context.Context, job checkinJob) {
+ 		p.Status, p.Message, status = "success", "北京时间今天已签到", "success"
+ 	} else {
+ 		p.Status, p.Message = "failed", safeCheckinFailure(err)
+-		if job.attempt == 2 {
++		if job.attempt >= 2 {
+ 			p.RetryEnd = true
+-			p.Message += "；今日已用完两次尝试，不再重试"
++			p.Message += "；自动重试已结束，仍可手动重试"
+ 		} else {
+ 			_, _, retryEnd := checkinWindows(now)
+ 			if !now.Before(retryEnd) {
+ 				p.RetryEnd = true
+-				p.Message += "；已过今日失败重试窗口，不再重试"
++				p.Message += "；已过今日失败重试窗口，不再自动重试；仍可手动重试"
+ 			}
+ 		}
+ 	}
 @@ -531,6 +541,8 @@ func (s *dailyCheckinScheduler) runJob(ctx context.Context, job checkinJob) {
  }
  
