@@ -161,17 +161,33 @@ check("web: add-account button present", "添加微信账号" in page)
 check("web: check-in controls present", "补签" in page and "checkinAllBtn" in page)
 check("web: separate manual check-in action", 'class="sm manualCheckinBtn"' in page and '/api/checkin/manual' in page)
 check("web: check-in status rendering present", "badge" in page and "今日签到" in page)
-sidenav = page[page.index('id="sidenav"'):page.index("</nav>")]
-nav_hrefs = re.findall(r'<a href="#(\w+)"', re.sub(r"<!--.*?-->", "", sidenav, flags=re.S))
+# 导航由 NAV_TABS 配置经 Vue 渲染，直接校验模块注册表（注释掉的模块不计入）
+nav_conf = re.sub(r"//[^\n]*", "", page[page.index("const NAV_TABS = ["):page.index("const navState")])
+nav_tabs = re.findall(r"tab:\s*'(\w+)'", nav_conf)
 check("web: navigation includes both account pools and all setup pages in order",
-      nav_hrefs == ["acctCard", "checkinOnlyCard", "modelsCard", "hermesCard", "bridgeCard", "usageCard", "setupGuideCard"])
+      nav_tabs == ["acctCard", "checkinOnlyCard", "modelsCard", "hermesCard", "mediaCard"]
+      + ["mediaPanelPage"] * 12   # WorkBuddy2API 面板 12 个子页共用 mediaPanelPage
+      + ["bridgeCard", "usageCard", "setupGuideCard"])
 check("web: default tab is the first nav item",
-      "activateTab(navLinks.find(link => link.hash === location.hash) || navLinks[0])" in page
-      and nav_hrefs[:1] == ["acctCard"])
+      "activateTab(navLinks.find(link => link.hash === location.hash && !link.hidden) || navLinks[0])" in page
+      and nav_tabs[:1] == ["acctCard"])
+check("web: media tab uses the authenticated same-origin proxy without a key prompt",
+      'id="mediaCard" hidden' in page
+      and "tab: 'mediaCard', label: '媒体管理', media: true, id: 'mediaNav'" in page
+      and "'/api/media/status'" in page
+      and 'id="mediaPanelLink" href="#mediaPanelPage"' in page
+      and 'id="mediaPanelPage" hidden' in page and 'id="mediaPanelFrame"' in page
+      and "沿用当前控制台登录，无需输入面板密钥" in page)
+vue_js = APP / "static" / "vendor" / "vue.global.prod.js"
+check("web: sidenav runs on the vendored Vue runtime (framework-driven, no CDN)",
+      vue_js.exists() and vue_js.stat().st_size > 100000
+      and '<script src="/vendor/vue.global.prod.js"></script>' in page
+      and ':hidden="item.media && !mediaAllowed"' in page
+      and "/vendor/vue.global.prod.js" in (APP / "permissions.py").read_text(encoding="utf-8"))
 
 check("web: sidebar collapses to chips below 920px", "@media (max-width: 920px)" in page and "flex-wrap: wrap" in page)
 check("web: expiry warnings rendered", 'id="expiryBar"' in page and "b-num" in page and "expiryText" in page)
-check("web: per-account expiry rendering present", "function expiryNote" in page)
+check("web: per-account quota shows remaining/total", "fmtQuota(q.remaining)} / ${fmtQuota(q.total)}" in page)
 check("web: provider presets stay hidden pending the product decision", 'id="providersCard" hidden' in page)
 
 compose = (APP.parent / "docker-compose.yml").read_text(encoding="utf-8")

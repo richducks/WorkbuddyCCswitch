@@ -214,6 +214,7 @@ class PermissionsTests(unittest.TestCase):
             response = self.client.get("/usage/dashboard")
             self.assertEqual(response.status_code, 200)
             self.assertIn("text/html", response.headers["Content-Type"])
+            self.assertEqual(response.headers.get("Cache-Control"), "no-store")
             self.assertIn("usage dashboard", response.text)
             page.write_text('{"data": "__DATA__"}', encoding="utf-8")
             self.assertEqual(self.client.get("/usage/dashboard").status_code, 404)
@@ -221,6 +222,62 @@ class PermissionsTests(unittest.TestCase):
             missing = self.client.get("/usage/dashboard")
             self.assertEqual(missing.status_code, 404)
             self.assertIn("刷新数据", missing.text)
+
+    def test_media_status_reachable_for_admin_and_capability_exposed(self):
+        self.login("admin", "123456")
+        summary = self.client.get("/api/summary")
+        self.assertEqual(summary.status_code, 200)
+        self.assertTrue(summary.get_json()["permissions"]["media"])
+        self.controller.media_status.return_value = {
+            "panelUrl": "/panel/", "reachable": False,
+            "healthy": 0, "total": 0,
+        }
+        status = self.client.get("/api/media/status")
+        self.assertEqual(status.status_code, 200)
+        self.assertIn("panelUrl", status.get_json())
+
+    def test_media_panel_proxy_uses_console_session_without_exposing_a_key(self):
+        page = self.client.get("/panel/")
+        self.assertEqual(page.status_code, 302)
+        self.assertIn("/login", page.headers["Location"])
+        # 面板脚本只在 401 时弹出密钥输入框；未登录代理必须避免这个状态码。
+        self.assertEqual(self.client.get("/panel/api/overview").status_code, 403)
+
+        self.login("admin", "123456")
+        self.controller.media_proxy.return_value = (
+            200, b'{"ok":true}', {"Content-Type": "application/json"},
+        )
+        response = self.client.get("/panel/api/overview?realm=cn")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"ok": True})
+        self.assertNotIn("api_key", response.text)
+        self.controller.media_proxy.assert_called_once_with(
+            method="GET", resource="api/overview", query_string=b"realm=cn",
+            content_type="", body=b"",
+        )
+    def test_media_panel_proxy_rejects_cross_origin_writes(self):
+        self.login("admin", "123456")
+        self.controller.media_proxy.return_value = (
+            200, b'{"ok":true}', {"Content-Type": "application/json"},
+        )
+        denied = self.client.post(
+            "/panel/api/proxies", data=b'{"enabled":true}',
+            content_type="application/json",
+            headers={"Origin": "https://attacker.invalid"},
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.controller.media_proxy.assert_not_called()
+
+        accepted = self.client.post(
+            "/panel/api/proxies", data=b'{"enabled":true}',
+            content_type="application/json",
+            headers={"Origin": "http://localhost"},
+        )
+        self.assertEqual(accepted.status_code, 200)
+        self.controller.media_proxy.assert_called_once_with(
+            method="POST", resource="api/proxies", query_string=b"",
+            content_type="application/json", body=b'{"enabled":true}',
+        )
 
 
 if __name__ == "__main__":

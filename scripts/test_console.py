@@ -3,6 +3,7 @@
 import importlib
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -388,6 +389,140 @@ class ConsoleTests(unittest.TestCase):
         perm = dict(keys)
         self.assertIn(("POST", "usage/refresh"), perm)
         self.assertEqual(perm[("POST", "usage/refresh")], "usage_refresh")
+        self.assertIn(("GET", "media/status"), perm)
+        self.assertEqual(perm[("GET", "media/status")], "media")
+
+    def test_media_status_degrades_when_panel_is_down(self):
+        with patch.dict(os.environ, {"WB2API_CONTAINER_NAME": "no-such-host.invalid"}):
+            doc = self.console.media_status()
+        self.assertEqual(doc["panelUrl"], "/panel/")
+        self.assertFalse(doc["reachable"])
+        self.assertEqual((doc["healthy"], doc["total"]), (0, 0))
+
+    def test_media_status_reports_account_pool_from_healthz(self):
+        conn = Mock()
+        payload = json.dumps({"service": "workbuddy2api", "healthy": 2, "total": 3}).encode()
+        conn.getresponse.return_value = Mock(status=200, read=lambda n: payload)
+        with patch.object(ctrl.http.client, "HTTPConnection", return_value=conn):
+            doc = self.console.media_status()
+        self.assertTrue(doc["reachable"])
+        self.assertEqual((doc["healthy"], doc["total"]), (2, 3))
+        conn.request.assert_called_once_with("GET", "/healthz")
+
+    def test_media_status_uses_container_port_when_host_port_is_remapped(self):
+        conn = Mock()
+        payload = b'{"service":"workbuddy2api","healthy":0,"total":0}'
+        conn.getresponse.return_value = Mock(status=503, read=lambda n: payload)
+        with patch.dict(os.environ, {"HOST_WB2API_PORT": "27863"}), patch.object(
+            ctrl.http.client, "HTTPConnection", return_value=conn
+        ) as factory:
+            doc = self.console.media_status()
+        self.assertTrue(doc["reachable"])
+        factory.assert_called_once_with("wb2api-panel", 7863, timeout=2)
+
+    def test_media_proxy_keeps_api_key_on_server_side(self):
+        config = self.root / "media-config.json"
+        fixture_key = "fixture-media-secret-not-a-real-key"
+        config.write_text(json.dumps({"api_key": fixture_key}), encoding="utf-8")
+        conn = Mock()
+        response = Mock(status=200)
+        response.read.return_value = b'{"accounts":[]}'
+        response.getheaders.return_value = [("Content-Type", "application/json")]
+        conn.getresponse.return_value = response
+        with patch.dict(os.environ, {"WB2API_CONFIG": str(config)}), patch.object(
+            ctrl.http.client, "HTTPConnection", return_value=conn
+        ) as factory:
+            status, body, headers = self.console.media_proxy(
+                method="GET", resource="api/accounts", query_string=b"realm=cn",
+                content_type="", body=b"",
+            )
+        self.assertEqual((status, body), (200, b'{"accounts":[]}'))
+        self.assertEqual(headers, {"Content-Type": "application/json"})
+        self.assertNotIn(fixture_key, body.decode())
+        factory.assert_called_once_with("wb2api-panel", 7863, timeout=30)
+        conn.request.assert_called_once_with(
+            "GET", "/panel/api/accounts?realm=cn", body=b"",
+            headers={"Authorization": "Bearer " + fixture_key},
+        )
+        conn.close.assert_called_once_with()
+
+    def test_media_proxy_forwards_json_content_type(self):
+        config = self.root / "media-config.json"
+        config.write_text('{"api_key":"fixture-key"}', encoding="utf-8")
+        conn = Mock()
+        response = Mock(status=200)
+        response.read.return_value = b'{"ok":true}'
+        response.getheaders.return_value = [("Content-Type", "application/json")]
+        conn.getresponse.return_value = response
+        with patch.dict(os.environ, {"WB2API_CONFIG": str(config)}), patch.object(
+            ctrl.http.client, "HTTPConnection", return_value=conn
+        ):
+            self.console.media_proxy(
+                method="POST", resource="api/proxies", query_string=b"",
+                content_type="application/json", body=b'{"enabled":true}',
+            )
+        headers = conn.request.call_args.kwargs["headers"]
+        self.assertEqual(headers["Content-Type"], "application/json")
+
+    def test_media_proxy_rejects_path_escape_before_connecting(self):
+        config = self.root / "media-config.json"
+        config.write_text('{"api_key":"fixture-key"}', encoding="utf-8")
+        with patch.dict(os.environ, {"WB2API_CONFIG": str(config)}), patch.object(
+            ctrl.http.client, "HTTPConnection"
+        ) as factory:
+            status, body, headers = self.console.media_proxy(
+                method="GET", resource="../v1/models", query_string=b"",
+                content_type="", body=b"",
+            )
+        self.assertEqual(status, 400)
+        self.assertIn("路径", json.loads(body)["error"])
+        self.assertEqual(headers, {"Content-Type": "application/json; charset=utf-8"})
+        factory.assert_not_called()
+
+    def test_media_proxy_upstream_auth_failure_never_opens_browser_key_gate(self):
+        config = self.root / "media-config.json"
+        config.write_text('{"api_key":"fixture-key"}', encoding="utf-8")
+        conn = Mock()
+        response = Mock(status=401)
+        response.read.return_value = b'{"error":"unauthorized"}'
+        response.getheaders.return_value = [("Content-Type", "application/json")]
+        conn.getresponse.return_value = response
+        with patch.dict(os.environ, {"WB2API_CONFIG": str(config)}), patch.object(
+            ctrl.http.client, "HTTPConnection", return_value=conn
+        ):
+            status, body, headers = self.console.media_proxy(
+                method="GET", resource="api/overview", query_string=b"",
+                content_type="", body=b"",
+            )
+        self.assertEqual(status, 503)
+        self.assertIn("鉴权配置", json.loads(body)["error"])
+        self.assertNotIn(b"fixture-key", body)
+        self.assertEqual(headers, {"Content-Type": "application/json; charset=utf-8"})
+
+    def test_media_proxy_preserves_download_and_security_headers(self):
+        config = self.root / "media-config.json"
+        config.write_text('{"api_key":"fixture-key"}', encoding="utf-8")
+        conn = Mock()
+        response = Mock(status=200)
+        response.read.return_value = b"fixture-download"
+        response.getheaders.return_value = [
+            ("Content-Type", "application/json"),
+            ("Content-Disposition", 'attachment; filename="accounts.json"'),
+            ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"),
+            ("Set-Cookie", "upstream=must-not-cross"),
+        ]
+        conn.getresponse.return_value = response
+        with patch.dict(os.environ, {"WB2API_CONFIG": str(config)}), patch.object(
+            ctrl.http.client, "HTTPConnection", return_value=conn
+        ):
+            status, body, headers = self.console.media_proxy(
+                method="GET", resource="api/accounts/export", query_string=b"",
+                content_type="", body=b"",
+            )
+        self.assertEqual(headers["Content-Disposition"], 'attachment; filename="accounts.json"')
+        # 同源 iframe 内嵌面板：只放宽 frame-ancestors，其余 CSP 指令原样保留
+        self.assertEqual(headers["Content-Security-Policy"], "default-src 'none'; frame-ancestors 'self'")
+        self.assertNotIn("Set-Cookie", headers)
 
 
 if __name__ == "__main__":
