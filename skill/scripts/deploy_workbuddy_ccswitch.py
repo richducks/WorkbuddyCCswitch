@@ -103,7 +103,8 @@ def compose(repo_dir: Path, *args: str) -> str:
 
 def published_ports(repo_dir: Path) -> dict[int, tuple[str, int]]:
     try:
-        service = json.loads(compose(repo_dir, "config", "--format", "json"))["services"]["workbuddy-hermes"]
+        services = json.loads(compose(repo_dir, "config", "--format", "json"))["services"]
+        service = services["workbuddy-hermes"]
         host = service.get("environment", {}).get("HOST_BIND_IP", "127.0.0.1")
         ports = {}
         for row in service.get("ports", []):
@@ -113,11 +114,22 @@ def published_ports(repo_dir: Path) -> dict[int, tuple[str, int]]:
             if not host or host == "0.0.0.0" or target in ports or row.get("host_ip") != host:
                 raise ValueError
             ports[target] = (host, int(row["published"]))
-        if set(ports) == {8080, 8317, 8318}:
+        if set(ports) != {8080, 8317, 8318}:
+            raise ValueError
+        if "wb2api-panel" not in services:
             return ports
+        media_ports = services["wb2api-panel"]["ports"]
+        if len(media_ports) != 1:
+            raise ValueError
+        media_port = media_ports[0]
+        if (media_port["target"] != 7863 or media_port["protocol"] != "tcp"
+                or media_port["host_ip"] != "127.0.0.1"):
+            raise ValueError
+        ports[7863] = ("127.0.0.1", int(media_port["published"]))
+        return ports
     except (ValueError, TypeError, KeyError):
         pass
-    fail("Compose 必须为网页、网关及用量桥各发布一个显式的 BIND_IP 地址和端口")
+    fail("Compose 必须为网页、网关、用量桥设置显式绑定，并将媒体端口绑定到 127.0.0.1")
 
 
 def port_free(local_port: int, host: str = "127.0.0.1") -> bool:
@@ -457,19 +469,14 @@ def cmd_deploy(args) -> None:
         print("已从 .env.example 生成 .env；如需修改 UID/GID 或端口请先编辑")
     ports = published_ports(repo_dir)
     require_ports_free(ports)
+    print(sh([sys.executable, "wb2api-panel/init_config.py"], cwd=repo_dir).strip())
     print("Building image and starting stack")
-    compose(repo_dir, "up", "-d", "--build")
-    deadline = time.time() + 180
-    while time.time() < deadline:
-        if "(healthy)" in compose(repo_dir, "ps", "--format", "{{.Status}}"):
-            break
-        time.sleep(5)
-    else:
-        fail("容器 180 秒内未进入 healthy；请运行 docker compose logs 查看原因")
+    compose(repo_dir, "up", "-d", "--build", "--wait", "--wait-timeout", "180")
     print(compose(repo_dir, "ps", "--format", "{{.Name}} {{.Status}}").strip())
     web_host, web_port = ports[8080]
     print(f"管理网页：http://{web_host}:{web_port}/"
           "（初始账号 admin，初始密码 123456，仅限 BIND_IP=127.0.0.1；局域网部署先改密或预置 permissions-bootstrap）")
+    print(f"媒体面板：http://{web_host}:{web_port}/panel/（沿用控制台登录，无需输入面板密钥）")
     print("下一步：登录后尽快修改初始密码；再按 README 或 skill/references/remote-hermes.md 配置 Hermes 对接")
 
 

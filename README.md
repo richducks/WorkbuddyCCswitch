@@ -36,6 +36,7 @@ cd WorkbuddyCCswitch
 cp -n .env.example .env                    # Windows PowerShell: Copy-Item .env.example .env
 # 按需调整 .env 中的 UID/GID 和宿主机端口。
 python3 scripts/build_gateway.py           # Windows: python scripts\build_gateway.py
+python3 wb2api-panel/init_config.py         # Windows: python wb2api-panel\init_config.py
 docker compose up -d --build
 docker compose ps
 ```
@@ -48,7 +49,9 @@ docker compose ps
 
 默认管理网页为 `http://127.0.0.1:8080/`，默认使用账号密码登录：初始账号 `admin`，初始密码 `123456`（仅限 `BIND_IP=127.0.0.1` 本机访问）。登录后请尽快修改密码；修改前控制台顶部会显示默认密码提示条。网关 API Key 和 CC Switch 用量 token 是另外两份凭据（供 API 客户端调用，与网页登录无关）。
 
-账号密码登录是唯一的管理网页登录方式。局域网部署（`BIND_IP` 指向私有 IPv4）必须先在本机修改初始密码，或在首次启动前将至少 12 个字符的初始密码写入权限为 `0600` 的 `data/web/permissions-bootstrap`（该文件也可用于覆盖默认的 `123456`）；数据库初始化完成后可移除该文件。权限管理入口在控制台右上角。
+账号密码登录是主控台的管理网页登录方式。局域网部署（`BIND_IP` 指向私有 IPv4）必须先在本机修改初始密码，或在首次启动前将至少 12 个字符的初始密码写入权限为 `0600` 的 `data/web/permissions-bootstrap`（该文件也可用于覆盖默认的 `123456`）；数据库初始化完成后可移除该文件。权限管理入口在控制台右上角。
+
+媒体面板通过主控制台的同源入口 `/panel/` 打开，沿用控制台登录与 `media` 权限，无需输入面板密钥；密钥由主控制台在服务端读取并仅用于容器间鉴权，不写入浏览器、URL 或响应。媒体 API 使用 `http://127.0.0.1:7863/v1`，MCP 使用 `http://127.0.0.1:7863/mcp`；直接访问 `http://127.0.0.1:7863/panel/` 仍保留上游密钥门，供独立运维使用。镜像构建时下载并校验固定版本的上游发布包。详见 [媒体部署与验收](docs/WB2API-PANEL-DEPLOYMENT.zh-CN.md)。
 
 ### 与现有实例并行验收
 
@@ -60,9 +63,12 @@ WB_IMAGE=workbuddy-hermes-stack:acceptance
 HOST_WEB_PORT=28080
 HOST_GW_PORT=28317
 HOST_BRIDGE_PORT=28318
+WB2API_CONTAINER_NAME=wb2api-acceptance
+WB2API_IMAGE=wb2api-panel:acceptance
+HOST_WB2API_PORT=27863
 ```
 
-没有 `bin/workbuddy-gateway-manual` 时先构建网关；之后运行 `docker compose -p workbuddy-acceptance up -d --build`，访问 `http://127.0.0.1:28080/`。验收后在该目录执行 `docker compose -p workbuddy-acceptance down` 停止测试实例，数据保留在该目录的 `data/`，不会影响原实例。不在两套实例中使用同一批微信账号。
+没有 `bin/workbuddy-gateway-manual` 时先构建网关，然后运行 `python3 wb2api-panel/init_config.py` 和 `docker compose -p workbuddy-acceptance up -d --build`。验收地址是 `http://127.0.0.1:28080/` 和 `http://127.0.0.1:27863/panel/`。验收后在该目录执行 `docker compose -p workbuddy-acceptance down` 停止测试实例。不在两套实例中使用同一批微信账号。
 
 ### 在 Linux 上重建现有容器
 

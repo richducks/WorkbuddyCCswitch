@@ -20,6 +20,8 @@ services:
       WEB_PORT: "8080"
       HOST_WEB_PORT: "${HOST_WEB_PORT:-8080}"
       HOST_BRIDGE_PORT: "${HOST_BRIDGE_PORT:-8318}"
+      WB2API_CONTAINER_NAME: "${WB2API_CONTAINER_NAME:-wb2api-panel}"
+      WB2API_CONFIG: "/run/wb2api/config.json"
       LOGIN_TIMEOUT: "300"
       # 控制台鉴权始终开启（/login 表单 + HttpOnly 会话 + CSRF），没有关闭开关。
       # 可选：签到失败或积分 3 天内到期时推送提醒；留空即关闭。
@@ -33,6 +35,12 @@ services:
     volumes:
       - ./data/gateway:/data/gateway
       - ./data/web:/data/web
+      - type: bind
+        source: ./wb2api-panel/config.json
+        target: /run/wb2api/config.json
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
       interval: 30s
@@ -48,17 +56,23 @@ services:
         UID: "${UID:-1000}"
         GID: "${GID:-1000}"
     image: "${WB2API_IMAGE:-wb2api-panel:local}"
-    container_name: "wb2api-panel"
+    container_name: "${WB2API_CONTAINER_NAME:-wb2api-panel}"
     restart: unless-stopped
     ports:
       - "127.0.0.1:${HOST_WB2API_PORT:-7863}:7863"
     volumes:
-      - ./wb2api-panel/config.json:/app/config.json:ro
+      - type: bind
+        source: ./wb2api-panel/config.json
+        target: /app/config.json
+        read_only: true
+        bind:
+          create_host_path: false
       - ./wb2api-panel/auths:/app/auths
       - ./wb2api-panel/data:/app/data
       - ./wb2api-panel/logs:/app/logs
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:7863/healthz"]
+      # 无账号时 /healthz 返回 503，仍须允许用户进入面板完成首次配置。
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7863/panel/"]
       interval: 30s
       timeout: 8s
       retries: 3

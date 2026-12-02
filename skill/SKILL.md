@@ -46,7 +46,7 @@ python3 skill/scripts/deploy_workbuddy_ccswitch.py deps --dry-run  # 只看计�
 python3 skill/scripts/deploy_workbuddy_ccswitch.py deploy --dir ./WorkbuddyCCswitch
 ```
 
-脚本依次执行：clone main → 校验固定上游 commit 并构建 `bin/workbuddy-gateway-manual`（构建前跑签到测试）→ 生成 `.env` → `docker compose up -d --build` → 等待 healthy → 打印网页地址。目录已存在时执行 = 拉取更新并按需重建。
+脚本依次执行：clone main → 校验固定上游 commit 并构建 `bin/workbuddy-gateway-manual`（构建前跑签到测试）→ 生成 `.env` 和私有媒体配置 → 构建、启动并等待两项服务健康 → 打印主控台与媒体面板地址。
 
 - 端口冲突：编辑 `.env` 的 `HOST_WEB_PORT` / `HOST_GW_PORT` / `HOST_BRIDGE_PORT`；容器名/镜像名冲突时在部署目录加 `docker-compose.override.yml` 覆盖 `container_name` 与 `image`（compose 自动合并）。脚本会在启动前检查宿主端口占用并给出明确报错。
 - 宿主机已跑着别的网关：改端口再执行，不要停别人的服务。
@@ -60,8 +60,9 @@ python3 skill/scripts/deploy_workbuddy_ccswitch.py verify --dir ./WorkbuddyCCswi
 检查容器 healthy、网页对未认证请求返回 401。通过后：
 
 1. 浏览器打开 `http://127.0.0.1:<HOST_WEB_PORT>/`（局域网模式改为配置的 `BIND_IP`），初始账号 `admin`，初始密码 `123456`（仅限 `BIND_IP=127.0.0.1`；局域网部署先修改密码或预置 `0600` 的 `data/web/permissions-bootstrap`），登录后尽快改密。
-2. 「添加微信账号」→ 目标微信号本人扫码 → 凭据写入独立 JSON，网关热加载自动入池。
-3. 自动签到默认开启：北京时间 08:00–09:30 随机发起，失败 09:30–10:00 重试；网页可一键签到、按账号签到、开关自动签到。
+2. 从「媒体管理」打开 `/panel/`：沿用主控制台会话，不输入媒体面板密钥；未登录或无 `media` 权限时不能读取面板 API。
+3. 「添加微信账号」→ 目标微信号本人扫码 → 凭据写入独立 JSON，网关热加载自动入池。
+4. 自动签到默认开启：北京时间 08:00–09:30 随机发起，失败 09:30–10:00 重试；网页可一键签到、按账号签到、开关自动签到。
 
 ## 服务器部署 + 本地 Hermes
 

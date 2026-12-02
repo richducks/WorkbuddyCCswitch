@@ -13,7 +13,7 @@
 | 主栈 | 本仓库 docker-compose：`workbuddy-hermes`（console 18080 / gateway 8317 / bridge 8318），`.env` 里 `HOST_WEB_PORT=18080` |
 | 试水部署 | 独立目录 `~/WorkBuddyProjects/wb2api-panel/`，容器 `wb2api-panel`，`127.0.0.1:7863`，运行正常 |
 | 面板版本 | `v2026.11.29.1052`，Linux amd64 单二进制 `wb2api`（约 15MB） |
-| 账号池 | 1 个 OAuth 账号（「欢乐多」），凭据在旧目录 `auths/`，状态在旧目录 `data/state.json` |
+| 账号池 | 1 个 OAuth 账号，凭据在旧目录 `auths/`，状态在旧目录 `data/state.json` |
 | 已实测 | 生图 `cn:hunyuan-image-alpha` 1024x1024 成功（扣 6.86 积分）；生视频 `cn:minimax-video-h3` 5 秒 768P 成功（扣 85.71 积分，约 15 秒出片） |
 | 端口归属 | 7863 目前归旧容器；实施时必须先停旧栈再启新栈，避免容器重名 / 端口冲突 |
 
@@ -57,9 +57,9 @@ WorkbuddyCCswitch/
 ├── .gitignore                  # 精确增补（见 5.4）
 └── wb2api-panel/
     ├── Dockerfile              # 进 git
+    ├── init_config.py          # 初始化私有配置与目录
     ├── README.md               # 从上游 zip 带出（进 git，供查阅）
     ├── config.example.json     # 进 git（上游原样）
-    ├── wb2api                  # Linux amd64 二进制（gitignore）
     ├── config.json             # 实例配置，含 api_key（gitignore）
     ├── auths/                  # OAuth 账号凭据（gitignore，0700）
     ├── data/                   # state.json（gitignore）
@@ -68,40 +68,21 @@ WorkbuddyCCswitch/
 
 ## 4. 获取二进制
 
-Release 资产按 `<os>-<arch>.zip` 命名（macOS 侧确认为 `darwin-<arch>.zip`，Linux 侧以 Release 页实际资产名为准）。基线版本 `v2026.11.29.1052`：
+从干净检出构建与启动媒体服务：
 
 ```bash
-cd wb2api-panel
-curl -fL -o panel.zip \
-  https://github.com/misakano7545/workbuddy2api-panel/releases/download/v2026.11.29.1052/linux-amd64.zip
-# 校验：优先用 GitHub Release API 返回的资产 sha256 digest 比对；拿不到 digest 就中止，不降级
-unzip panel.zip && rm panel.zip   # 得到 wb2api / README.md / config.example.json
-chmod +x wb2api
+python3 wb2api-panel/init_config.py
+docker compose up -d --build --wait wb2api-panel
 ```
 
-- 资产名或版本不存在时，去 Release 页核对实际命名后改命令，不要猜。
-- 跨平台说明：本仓库标准路径是 Docker（Linux 容器），Windows/macOS 宿主用 Docker Desktop 跑同一份 compose 即可。原生（非 Docker）运行仅在无 Docker 时作为备选：Windows 取 `windows-<arch>.zip`，macOS 取 `darwin-<arch>.zip`。Apple Silicon 上若 Release 无 `linux-arm64` 镜像/资产，Docker 走 amd64 模拟（性能可接受但不保证），实施时确认后如实记录，**不得把未验证环境标为兼容**。
+- Dockerfile 从 [上游固定发布版本 `v2026.11.29.1052`](https://github.com/misakano7545/workbuddy2api-panel/releases/tag/v2026.11.29.1052) 下载 Linux `amd64` 或 `arm64` 资产，按此版本的 GitHub Release API SHA‑256 摘要校验后解压。升级时同步更新版本和两种架构的摘要。
+- 面板进程使用 Compose 的 `UID` / `GID`，默认 `1000:1000`。挂载的配置与数据目录应由对应的宿主用户创建或授予该用户所需的读写权限。
 
 ## 5. 实施步骤（Phase 1）
 
 ### 5.1 Dockerfile（新建 `wb2api-panel/Dockerfile`）
 
-```dockerfile
-FROM alpine:3.21
-ARG UID=1000
-ARG GID=1000
-RUN apk add --no-cache ca-certificates tzdata && \
-    addgroup -g "$GID" wbuser && adduser -D -u "$UID" -G wbuser wbuser && \
-    mkdir -p /app/auths /app/data /app/logs && chown -R wbuser:wbuser /app
-WORKDIR /app
-COPY --chown=wbuser:wbuser wb2api /app/wb2api
-USER wbuser
-ENV TZ=Asia/Shanghai
-EXPOSE 7863
-ENTRYPOINT ["/app/wb2api"]
-```
-
-UID/GID 用主栈同款 build args（`${UID:-1000}` / `${GID:-1000}`），保证挂载目录属主一致。
+以 [`wb2api-panel/Dockerfile`](../wb2api-panel/Dockerfile) 为准。镜像构建上下文仅含 Dockerfile 和上游许可证。
 
 ### 5.2 实例配置（新建 `wb2api-panel/config.json`）
 
@@ -116,8 +97,9 @@ UID/GID 用主栈同款 build args（`${UID:-1000}` / `${GID:-1000}`），保证
 }
 ```
 
-- `api_key`：随机生成（如 `openssl rand -hex 24` 加 `wb2a-` 前缀），写入后把明文告知用户，**不进 git、不在聊天里复现完整值**。
-- `update.auto_enabled=false` 是刻意的：升级走 Release 手动换二进制 + `docker compose up -d --build`，不允许容器内自更新绕过镜像。
+- `init_config.py` 以 `0600` 创建含随机 `api_key` 的配置文件，已有配置时直接保留。密钥从部署主机的私有配置文件取得。
+- 主控制台以只读方式挂载此配置，在服务端向 `wb2api-panel:7863` 附加鉴权头；用户从主控制台 `/panel/` 进入时无需输入密钥，密钥不写入浏览器存储、URL 或响应。
+- `update.auto_enabled=false` 固定容器版本。升级通过更新 Dockerfile 中的版本和摘要后重新构建镜像。
 - 其余字段参考同目录 `config.example.json`，没有明确理由不加。
 
 ### 5.3 compose 服务块（追加到主 `docker-compose.yml`）
@@ -130,17 +112,22 @@ UID/GID 用主栈同款 build args（`${UID:-1000}` / `${GID:-1000}`），保证
         UID: "${UID:-1000}"
         GID: "${GID:-1000}"
     image: "${WB2API_IMAGE:-wb2api-panel:local}"
-    container_name: "wb2api-panel"
+    container_name: "${WB2API_CONTAINER_NAME:-wb2api-panel}"
     restart: unless-stopped
     ports:
       - "127.0.0.1:${HOST_WB2API_PORT:-7863}:7863"
     volumes:
-      - ./wb2api-panel/config.json:/app/config.json:ro
+      - type: bind
+        source: ./wb2api-panel/config.json
+        target: /app/config.json
+        read_only: true
+        bind:
+          create_host_path: false
       - ./wb2api-panel/auths:/app/auths
       - ./wb2api-panel/data:/app/data
       - ./wb2api-panel/logs:/app/logs
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:7863/healthz"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7863/panel/"]
       interval: 30s
       timeout: 8s
       retries: 3
@@ -195,8 +182,8 @@ cd <repo> && docker compose up -d --build wb2api-panel
 
 1. `docker compose config` 无告警；`docker compose up -d --build` 成功，`docker ps` 中 `wb2api-panel` healthy。
 2. 容器非 root：`docker exec wb2api-panel id -u` 等于 `.env` 的 UID。
-3. `curl -s http://127.0.0.1:7863/healthz` 返回 200。
-4. 面板 `http://127.0.0.1:7863/panel/` 用新 `api_key` 可登录，账号池 ≥1 且积分量与迁移前一致。
+3. Compose 检查面板就绪。配置可用账号后，`curl -s http://127.0.0.1:7863/healthz` 返回 200。新账号池为空时 `/healthz` 返回 503，仍可登录面板导入账号。
+4. 登录主控制台后从「媒体管理」打开 `/panel/`：不显示密钥输入门，账号池与模型数据可读取；响应及浏览器存储中没有 `api_key`。直接访问 `http://127.0.0.1:7863/panel/` 仍可用 `api_key` 独立登录。
 5. 生图冒烟：`POST /v1/images/generations`（`cn:hunyuan-image-alpha`，1024x1024，便宜模型），下载产物校验 PNG magic（`\x89PNG`），扣分与回执 `usage.credit` 一致。
 6. 视频**不强制冒烟**（85 积分/次）；如用户要求，跑 5 秒 `minimax-video-h3` 一条，确认 `GET /v1/videos/{task_id}` 四态流转到 `completed`。
 7. 主栈无恙：`workbuddy-hermes` 未重启、`8317` chat 正常、`18080` 控制台可登录。
@@ -212,14 +199,15 @@ cd <repo> && docker compose up -d --build wb2api-panel
 ## 8. 明确不做（Phase 2 及范围外，本次不实现）
 
 - `8317` 网关透传媒体端点 / 统一鉴权（如做，需另出设计文档评审）。
-- 控制台 `app/` 增加「媒体」页或链接入口。
+- 控制台内嵌媒体面板本身（只做状态总览 + 外链跳转，见第 11 节）。
 - 多账号扩池、3D 开关、`strip-watermark`、Upstash 状态镜像。
-- 与 Hermes / CC Switch / 任何 agent 客户端的联动配置。
+
+> 范围修正（2026-12-02）：「控制台增加媒体页」已按用户要求实施（第 11 节）；「与 Hermes 联动」已在第 10 节完成。
 
 ## 9. 实施记录（2026-12-01 实施并验收）
 
 - **交付物**：本地构建镜像 `wb2api-panel:local`（`80b318e7ce25`，37MB，`update.auto_enabled=false` 不自动更新）；compose 服务 `wb2api-panel`（build `./wb2api-panel`，`127.0.0.1:7863:7863`，healthcheck `/healthz`）。git 收编 `wb2api-panel/{Dockerfile,README.md,config.example.json}` 三个公开文件（config.json / auths / data / logs 由 .gitignore 排除，`git add -n` 复核无私有文件入库）。
-- **账号池**：1 个账号（`auths/workbuddy-b1bf909a-*.json`），`config.json`(0600) 键与第 5.2 节一致，迁移后积分与迁移前一致。
+- **账号池**：1 个账号，`config.json`(0600) 键与第 5.2 节一致，迁移后积分与迁移前一致。
 - **10 项验收全过**：
   1. `docker compose config` 无告警；`up -d --build` 成功；容器 healthy。
   2. 容器内 `id -u`=1000（与 .env UID 一致，非 root）。
@@ -243,3 +231,17 @@ cd <repo> && docker compose up -d --build wb2api-panel
 - 验证：用 Hermes 同款 `mcp` SDK（`streamable_http_client`）按 config.yaml 实际值执行 initialize + list_tools，握手成功（server `workbuddy2api`，proto `2025-06-18`，5 工具全在）。未消耗积分。
 - 生效方式：新会话启动时自动加载（写入后需新开窗口；视频工具默认同步等待，`timeout: 900` 覆盖最长 15s 视频；并发限 1，低频调用）。
 - 回滚：删除 `~/.hermes/config.yaml` 中 `mcp_servers.wb2api` 条目即可，不影响面板本身。
+
+## 11. 控制台「媒体管理」页（2026-12-02 实施）
+
+控制台 `app/` 新增只读的「媒体管理」页（不内嵌面板本身，只做状态总览 + 外链跳转）：
+
+- **入口**：侧边栏「页面与目录」组新增「媒体管理」，仅 `media` 权限可见；URL 为 `/#mediaCard`，浏览器历史前进/后退可用。
+- **权限**：`PERMISSIONS` 将 `GET /api/media/status` 映射到权限键 `media`；Admin 在 `_initialize` 时自动获得所有 `PERMISSIONS.values()` 权限（含 `can_media`），既有部署重启控制台后自动补齐，无需手工操作；只读角色（WorkBuddy Read Only）仅有 `can_status`，看不到该入口。`/api/summary` 的 `permissions.media` 随之自动下发，前端据此显隐入口。
+- **状态接口**：`controller.media_status()` 从容器内直连 `WB2API_CONTAINER_NAME:7863/healthz`（compose 网络内可达，宿主 127.0.0.1 对容器不可达），超时 2s，任何异常都降级为「不可达」而不影响页面其余部分；`HOST_WB2API_PORT` 仅用于生成给用户看的外链地址（`docker-compose.yml` 已透传）。
+- **页面行为**：`服务在线` 时显示账号池 `健康数 / 总数`（`total` 为 0 提示尚未配置账号），并给出「打开媒体面板」入口——点击在控制台内切换到内嵌的媒体面板页（`#mediaPanelPage`，iframe 懒加载同源 `/panel/` 代理，不新开窗口），侧边栏同步出现「媒体面板」入口；服务下线时入口隐藏、显示「媒体服务不可达」，`刷新媒体状态` 按钮可手动重试。切到该页时自动加载一次。
+- **测试**：`scripts/test_permissions.py`（角色键）、`scripts/test_console.py`（路由权限与健康探测降级）覆盖；`scripts/selftest.py` 的导航结构断言包含 `media`。
+
+## 12. 明确不做（沿用第 8 节）
+
+- 不在 18080 内嵌媒体面板页面本身；不代理 `/v1`、`/mcp`；不改动媒体面板的鉴权与数据。

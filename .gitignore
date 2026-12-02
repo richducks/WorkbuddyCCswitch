@@ -20,6 +20,7 @@ __pycache__/
 /wb2api-panel/wb2api.exe
 /wb2api-panel/*.zip
 /wb2api-panel/config.json
+/wb2api-panel/.config-*
 /wb2api-panel/auths/
 /wb2api-panel/data/
 /wb2api-panel/logs/
