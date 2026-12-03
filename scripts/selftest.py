@@ -195,6 +195,8 @@ check("web: provider presets stay hidden pending the product decision", 'id="pro
 
 compose = (APP.parent / "docker-compose.yml").read_text(encoding="utf-8")
 check("compose: console authentication cannot be disabled by an env flag", "NOAUTH" not in compose)
+check("compose: container healthcheck follows gateway readiness, not web liveness",
+      "http://127.0.0.1:8080/readyz" in compose and "http://127.0.0.1:8080/healthz" not in compose)
 
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

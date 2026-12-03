@@ -40,7 +40,7 @@
 | S0-03 | P0 | DONE（工程基线） | `04cf5f6` 统一验证入口和主线 CI 已通过，见下方复验记录；TypeScript 质检待 S3-01 接入实际工作区。 |
 | S1-01 | P0 | BLOCKED（正式验收） | 已有合成验证、镜像归档核验等证据；正式全量加密备份、独立离线副本及双栈恢复未验收。详细进度保留在 `refactor/s1-01-encrypted-backup` 的专项记录。 |
 | S1-02 | P0 | IN_PROGRESS | 隔离分支已验证随机初始密码、改密门禁、8 小时绝对会话期限、密码轮换使旧会话失效、角色/CSRF 负向用例及最小认证审计。候选镜像及合成旧认证状态迁移已验证。真实部署兼容和完整审计覆盖未验收。 |
-| S1-03 | P1 | 待办 | 分层健康检查 liveness/readiness/degraded |
+| S1-03 | P1 | IN_PROGRESS | 隔离分支已实现存活/就绪分层、进程/端口/API/授权/媒体独立状态及限时缓存；候选镜像与合成 HTTP 故障验证通过。真实上游推理、部署兼容与稳定性演练待验收。 |
 | S1-04 | P1 | 待办 | 统一错误模型 request_id/error_code/stage/retryable/重试预算 |
 | S1-05 | P1 | 待办 | 媒体长任务隔离与取消验证 |
 | S1-06 | P1 | 待办 | 日志轮转、磁盘告警、ResourceWarning、日志脱敏 |
@@ -87,6 +87,26 @@
 - **容器验证**：候选镜像在禁网、只读根文件系统、非 root、`cap_drop ALL` 下运行权限测试，25/25 通过。另用 `04cf5f6` 的权限实现创建仅合成密码的旧状态，候选镜像验证旧回环登录、强制改密、改密后持久重新登录、改密后局域网启动；未改密的生成/旧状态均拒绝局域网启动。
 - **风险与边界**：仅验证合成旧状态；未读取或复制生产认证库、`.env`、上游凭据。镜像不是 `latest`，未启动或替换任何运行服务。完整部署链路、真实状态兼容和审计覆盖仍未验收。
 - **回滚**：候选镜像使用独立标签；不使用该标签部署即可。未产生生产数据修改，保留原基线 `04cf5f6` 与现有运行镜像 `54af4fd68c50`。
+
+### S1-02：独立复核发现修复（2026-12-03）
+
+- **复核输入**：独立只读审查 `deleg_ee8f90c6` 针对提交 `3ec40a1`，仅发现一项 P2：`.env.example:17` 仍提示固定初始密码 `123456`，与随机 bootstrap/预置密码流程不一致。
+- **处置**：当前 `S1-03` 工作树已将 `.env.example:17-18` 改为“全新回环部署读取 `data/web/permissions-bootstrap` 随机初始密码并强制首次改密；局域网部署必须预置 12–256 字符密码”。修复尚未提交，生产未改动。
+- **残余风险**：修复文案仍需随 `S1-03` 分支提交并复验；不影响既有认证实现与候选镜像结论。
+
+### S1-03：分层健康检查与共享探针（2026-12-03）
+
+- **依赖与范围**：基于 `3ec40a1` 的独立工作树 `refactor/s1-03-health-probes`。不改网关二进制、上游账号或运行配置。健康接口区分 Web 存活、网关进程、端口/API/授权和媒体状态；媒体故障独立展示，不冒充进程存活。`app/probe.py` 复用原部署脚本的严格 SSE 校验，部署 CLI 保留原显式推理入口。
+- **验证证据**：隔离快照统一入口 `python frontend compose browser` 通过，96 项 Python 测试、总覆盖率 75%；基础/HTTPS Compose 通过。360/768/1440 px Chrome 回归通过（登录、会话、状态、用量、CSRF 拒绝与退出）。候选镜像 `workbuddy-hermes-stack:s1-03-health-candidate`，ID `sha256:feae39c1592d8fa3ff3ab1e18cb16936d4fbf752ba14105527962ad66e63b90f`；禁网、非 root、只读根文件系统下 7 项健康测试通过。候选镜像使用本地模拟网关和合成 API key，经实际 HTTP 验证 `/healthz=200`、就绪 `200`、媒体降级及进程停止后 `/readyz=503`。
+- **性能证据**：隔离夹具以 10 并发请求 `/readyz` 共 200 次，0 错误；p50=9.625 ms、p95=13.035 ms、max=45.284 ms。本地模拟模型 API 仅被请求 1 次，确认缓存合并生效。该结果为隔离环境指标，不代表生产真实上游延迟。
+- **风险与回滚**：进程崩溃的 supervisor 退避仍复用既有实现；尚未做候选镜像的完整部署、真实上游推理与全链路稳定性验收。无生产改动，回滚仅需不采用候选镜像；保留原运行镜像与认证分支。
+
+### S1-03：独立复核阻断修复（2026-12-03）
+
+- **复核输入**：独立只读审查 `deleg_e20571ba` 发现两项发布阻断：独立安装部署 Skill 时 `deploy_workbuddy_ccswitch.py` 从错误位置导入 `probe` 会直接崩溃；`/healthz` 改为 Web liveness 后，Compose healthcheck 仍消费 `/healthz`，网关死亡会被误判为 healthy。另有一项 P2：公共 `/readyz` 在缓存命中时仍逐请求调用媒体状态，LAN 暴露下可放大为资源耗尽；低危信息暴露不作为提交阻断。
+- **处置**：部署脚本改为从脚本同目录导入 `probe`，新增 `skill/scripts/probe.py` 并由测试强制与 `app/probe.py` 一致；Compose 主服务 healthcheck 改为消费 `/readyz`，部署手册同步说明 `/healthz` 仅为 Web liveness；健康观察改为 `RLock` 保护的 readiness/observation 双层缓存，媒体状态随 `/readyz` 合并缓存，深拷贝避免缓存被调用方污染，媒体 `MemoryError` 降级为 `unknown`。新增并发合并、缓存不被污染、`MemoryError` 降级及 Compose healthcheck 语义回归测试；`.gitignore` 排除 `tests/browser/node_modules`。
+- **复验证据**：`scripts/selftest.py` 通过并新增 Compose healthcheck 断言；定向回归 `scripts.test_health` + `scripts.test_inference_probe` 17 项通过；独立安装目录导入部署脚本成功；统一验证 `python frontend compose browser` 复跑通过，96 项 Python 测试 OK、总覆盖率 75%，基础/HTTPS Compose 与 360/768/1440 px 浏览器回归通过。
+- **第二轮复核**：独立只读审查 `deleg_c611fe1c` 结论 `passed=true`，无安全问题、无逻辑错误。复核确认独立安装导入、`/readyz` 媒体并发合并、媒体 `MemoryError` 降级、Compose healthcheck 消费 `/readyz`、无 `/api/health/inference` 公开端点及就绪响应不含凭据六项均解除。残余非阻断建议：`app/probe.py` 的 `response.read()` 如遇 `MemoryError` 会冒泡为 `/readyz=500`（可观测但非优雅降级）；公共 `/readyz` 在非回环绑定时暴露组件状态属低危信息暴露；`app/probe.py` 与 `skill/scripts/probe.py` 仍为同步副本，长期需单一来源。以上建议不在本任务扩大改动，转入后续任务跟踪。
 
 ## 终止说明
 

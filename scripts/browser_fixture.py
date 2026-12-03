@@ -25,7 +25,7 @@ def create_fixture_app(state: Path, *, bootstrap_password: str | None = None):
         status=lambda: {"gatewayAlive": True, "accounts": [], "sessions": [],
                         "hermes": {"hasKey": False, "providerEntry": {}}, "bridgeUrl": ""},
         usage_snapshot=lambda: {"available": False, "hint": "S0 fixture: no usage data"},
-        media_status=lambda: {"available": False},
+        media_status=lambda: {"reachable": False, "healthy": 0, "total": 0},
         provider_registry=SimpleNamespace(list=list),
     )
     return build_permissions_app(controller, state, bootstrap_password=bootstrap_password, bind_ip="127.0.0.1")

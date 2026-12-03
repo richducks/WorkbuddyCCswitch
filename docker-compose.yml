@@ -42,7 +42,8 @@ services:
         bind:
           create_host_path: false
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      # 容器健康必须反映网关 readiness；/healthz 仅表示 Web 进程存活。
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=5)"]
       interval: 30s
       timeout: 8s
       retries: 3

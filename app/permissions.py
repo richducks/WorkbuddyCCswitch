@@ -24,6 +24,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from checkin import atomic
 from console_routes import dispatch_console_api
+from health import HealthProber, register_health_routes
 from controller import Controller, WEB_DATA, private_read, private_write
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -34,7 +35,7 @@ BOOTSTRAP_FILE = "permissions-bootstrap"
 GENERATED_BOOTSTRAP_MARKER = "# WorkBuddy generated bootstrap"
 BOOTSTRAP_FILE_ERROR = "请在私有数据目录 data/web/permissions-bootstrap 配置 12 至 256 个字符的初始密码（文件权限 0600）"
 BOOTSTRAP_PENDING = {"generated", "legacy"}
-BOOTSTRAP_PUBLIC_ENDPOINTS = {"appbuilder.static", "health", "provider_script", "usage_script", "vue_runtime_script"}
+BOOTSTRAP_PUBLIC_ENDPOINTS = {"appbuilder.static", "livez", "healthz", "readyz", "provider_script", "usage_script", "vue_runtime_script"}
 SESSION_MAX_SECONDS = 8 * 3600
 SECURITY_AUDIT = logging.getLogger("workbuddy.security.audit")
 SECURITY_AUDIT.setLevel(logging.INFO)
@@ -368,9 +369,7 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
     def login_alias():
         return redirect(url_for("AuthDBView.login"))
 
-    @app.get("/healthz")
-    def health():
-        return "", 200 if controller.gateway.alive() else 503
+    register_health_routes(app, controller, HealthProber())
 
     @app.get("/")
     @app.get("/index.html")
