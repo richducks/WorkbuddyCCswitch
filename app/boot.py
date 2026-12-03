@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import signal
@@ -79,11 +80,7 @@ def build_permissions_server(controller: Controller):
 
     from permissions import build_permissions_app
 
-    try:
-        bootstrap_password = private_read(WEB_DATA / "permissions-bootstrap").rstrip("\r\n")
-    except FileNotFoundError:
-        bootstrap_password = None
-    app = build_permissions_app(controller, WEB_DATA, bootstrap_password=bootstrap_password, bind_ip=HOST_BIND_IP)
+    app = build_permissions_app(controller, WEB_DATA, bootstrap_password=None, bind_ip=HOST_BIND_IP)
     # MCP 透传的长调用（生视频分钟级）期间连接无字节流动：channel_timeout 必须大于
     # 最长调用时长，否则 waitress 会在 120 秒后掐断请求；线程数给并发面板+MCP 留余量。
     return create_server(app, host="0.0.0.0", port=int(os.environ.get("WEB_PORT", "8080")),
@@ -115,6 +112,11 @@ def start_notify(controller: Controller) -> None:
 
 
 def main() -> None:
+    audit = logging.getLogger("workbuddy.security.audit")
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))
+    audit.addHandler(handler)
+    audit.propagate = False
     bridge_token = init()
     gateway = Gateway()
     controller = Controller(gateway)

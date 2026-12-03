@@ -47,9 +47,11 @@ docker compose ps
 
 `scripts/backup-current.sh` 与 `scripts/rollback.sh` 是 bash 脚本（备份、回滚 systemd 旧方案），仅 Linux/macOS 可直接运行，Windows 用户请在 WSL2 中执行或手动复制 `data/`。
 
-默认管理网页为 `http://127.0.0.1:8080/`，默认使用账号密码登录：初始账号 `admin`，初始密码 `123456`（仅限 `BIND_IP=127.0.0.1` 本机访问）。登录后请尽快修改密码；修改前控制台顶部会显示默认密码提示条。网关 API Key 和 CC Switch 用量 token 是另外两份凭据（供 API 客户端调用，与网页登录无关）。
+默认管理网页为 `http://127.0.0.1:8080/`。采用 `BIND_IP=127.0.0.1` 全新启动且未预置密码时，控制台把随机初始密码写入 `data/web/permissions-bootstrap`（权限 `0600`）。在宿主机上私下读取文件第一行，以账号 `admin` 登录。首次登录进入必改密页面，设置至少 12 个字符的新密码后，使用新密码重新登录。控制台在改密成功后清理生成的文件。已有实例仍使用历史默认密码时，升级后在本机走相同流程。
 
-账号密码登录是主控台的管理网页登录方式。局域网部署（`BIND_IP` 指向私有 IPv4）必须先在本机修改初始密码，或在首次启动前将至少 12 个字符的初始密码写入权限为 `0600` 的 `data/web/permissions-bootstrap`（该文件也可用于覆盖默认的 `123456`）；数据库初始化完成后可移除该文件。权限管理入口在控制台右上角。
+局域网访问（`BIND_IP` 指向私有 IPv4）须先在本机完成改密。也可在全新实例首次启动前，把至少 12 个字符的强密码写入权限为 `0600` 的 `data/web/permissions-bootstrap`，用该密码直接登录并在确认可用后移除预置文件。网关 API Key 和 CC Switch 用量 token 仍由各自客户端使用。权限管理入口在控制台右上角。
+
+控制台登录 8 小时后须重新验证，访问页面不会延长有效期。改密后该账号的旧会话不再可用。容器日志中 `workbuddy.security.audit` 记录登录成功、失败及密码轮换事件，不记录用户名、密码或会话内容。
 
 媒体面板通过主控制台的同源入口 `/panel/` 打开，沿用控制台登录与 `media` 权限，无需输入面板密钥；密钥由主控制台在服务端读取并仅用于容器间鉴权，不写入浏览器、URL 或响应。媒体 API 使用 `http://127.0.0.1:7863/v1`，MCP 使用 `http://127.0.0.1:7863/mcp`；直接访问 `http://127.0.0.1:7863/panel/` 仍保留上游密钥门，供独立运维使用。镜像构建时下载并校验固定版本的上游发布包。详见 [媒体部署与验收](docs/WB2API-PANEL-DEPLOYMENT.zh-CN.md)。
 
@@ -93,7 +95,7 @@ sudo docker compose up -d --build --wait workbuddy-hermes
 
 | 服务 | 访问地址（示例使用默认端口） | 凭据 |
 |---|---|---|
-| 管理网页 | `http://<BIND_IP>:8080/`（`HOST_WEB_PORT`） | 用户名 `admin` 账号密码登录；局域网部署前先修改初始密码 |
+| 管理网页 | `http://<BIND_IP>:8080/`（`HOST_WEB_PORT`） | 用户名 `admin`，使用已设置的管理密码 |
 | Hermes 模型网关 | `http://<BIND_IP>:8317/v1`（`HOST_GW_PORT`） | 网页「复制完整 Key」，或 `data/gateway/config.json` 的 `gateway.apiKey` |
 | CC Switch 用量查询 | Base URL `http://<BIND_IP>:8318`（`HOST_BRIDGE_PORT`），查询 `GET /usage` | `data/web/bridge.token` |
 

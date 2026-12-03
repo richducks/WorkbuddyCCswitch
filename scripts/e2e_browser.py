@@ -1,33 +1,28 @@
 #!/usr/bin/env python3
 """True-browser E2E for the permissions console (isolated instance, no production impact).
 
-Serves build_permissions_app with a mock controller on 127.0.0.1 (ephemeral
-port; set E2E_BASE_URL to drive an instance you started yourself), then drives
-headless Chrome/Chromium via Playwright through the operator journey:
-login gate → wrong password → login → initial-password banner → dismiss
-( survives reload via sessionStorage ) → /healthz → /api/summary → logout.
+Serves the console with disposable state on a loopback-only ephemeral port.
+Drives headless Chrome/Chromium through first login, the password-change gate,
+credential rotation, authenticated summary, and logout.
 
 Test-only tool: run inside the isolated venv (requirements-lock.txt plus
 `coverage` and `playwright`). Chrome discovery order: $E2E_CHROME, then
 well-known system names, then the ms-playwright browser cache.
 """
 import glob
-import json
 import os
-import re
+import secrets
 import shutil
-import socket
 import sys
-import tempfile
 import threading
-import time
+from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import Mock
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "app"))
+from werkzeug.serving import make_server
 
-from permissions import build_permissions_app  # noqa: E402
+from browser_fixture import create_fixture_app
 
 
 def log(step, ok, detail=""):
@@ -52,122 +47,106 @@ def find_chrome():
     return None
 
 
-def mock_controller():
-    controller = Mock()
-    controller.gateway.alive.return_value = True
-    controller.status.return_value = {
-        "gatewayAlive": True,
-        "hermes": {"hasKey": True, "keyMasked": "secret-fragment", "providerEntry": {}},
-        "sessions": [{"sessionId": "sensitive"}],
-    }
-    controller.provider_registry.list.return_value = []
-    return controller
-
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
+@contextmanager
 def serve_app():
-    root = tempfile.mkdtemp(prefix="wb-e2e-")
-    app = build_permissions_app(mock_controller(), Path(root), bootstrap_password="123456",
-                                bind_ip="127.0.0.1")
-    port = free_port()
-    from waitress import serve
-    thread = threading.Thread(
-        target=serve, args=(app,), kwargs={"host": "127.0.0.1", "port": port,
-                                           "threads": 2, "_quiet": True}, daemon=True)
-    thread.start()
-    import urllib.request
-    for _ in range(50):
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
-                if r.status == 200:
-                    return port
-        except Exception:
-            time.sleep(0.2)
-    raise RuntimeError("server did not become healthy")
+    with TemporaryDirectory(prefix="wb-e2e-") as temp:
+        state = Path(temp)
+        app = create_fixture_app(state)
+        with make_server("127.0.0.1", 0, app, threaded=True) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield f"http://127.0.0.1:{server.server_port}", state / "permissions-bootstrap"
+            finally:
+                server.shutdown()
+                thread.join()
 
 
-def main():
-    ok = True
-    base = os.environ.get("E2E_BASE_URL") or f"http://127.0.0.1:{serve_app()}"
-    print("base =", base)
+def login(page, base, password):
+    page.goto(base + "/login/", wait_until="domcontentloaded")
+    page.fill('input[name="username"]', "admin")
+    page.fill('input[name="password"]', password)
+    page.click('input[type="submit"]')
+    page.wait_for_load_state("domcontentloaded")
 
+
+def exercise_browser(base, bootstrap):
     from playwright.sync_api import sync_playwright
 
+    initial_password = bootstrap.read_text(encoding="utf-8").partition("\n")[0]
+    new_password = "E2E-only-" + secrets.token_urlsafe(32)
     chrome = find_chrome()
     if not chrome:
-        print("FAIL no chrome/chromium executable found (set E2E_CHROME)")
-        return 1
+        return log("Chrome/Chromium executable available (set E2E_CHROME)", False)
     print("chrome =", chrome)
 
     with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chrome, headless=True,
+                                     args=["--disable-background-networking"])
         try:
-            browser = pw.chromium.launch(executable_path=chrome, headless=True)
-        except Exception:
-            browser = pw.chromium.launch(executable_path=chrome, headless=True,
-                                         args=["--no-sandbox"])
-        try:
-            page = browser.new_context().new_page()
+            context = browser.new_context()
+            context.route("**/*", lambda route: route.continue_()
+                          if route.request.url.startswith(base + "/") else route.abort())
+            page = context.new_page()
 
-            # 1. 未登录访问控制台 → 重定向到中文登录页（含 CSRF）。
             page.goto(base + "/", wait_until="domcontentloaded")
-            on_login = "/login" in page.url
-            ok &= log("login-gate redirects to /login/", on_login, page.url)
+            ok = log("login gate redirects to /login/", urlsplit(page.url).path == "/login/", page.url)
             ok &= log("login page is simplified Chinese with CSRF",
                       "用户名" in page.content() and "密码" in page.content()
                       and 'name="csrf_token"' in page.content())
+            ok &= log("/api/summary requires login", context.request.get(base + "/api/summary").status == 401)
 
-            # 2. 错误密码被拒绝：仍在登录页，看不到控制台提示条。
-            page.fill('input[name="username"]', "admin")
-            page.fill('input[name="password"]', "wrong-password")
-            page.click('input[type="submit"]')
-            page.wait_for_load_state("domcontentloaded")
-            ok &= log("wrong password rejected", "/login" in page.url
-                      and "wb-initial-banner" not in page.content(), page.url)
-
-            # 3. 正确登录 admin/123456（开箱默认密码）→ 控制台 + 待改密提示条。
-            page.goto(base + "/login/", wait_until="domcontentloaded")
-            page.fill('input[name="username"]', "admin")
-            page.fill('input[name="password"]', "123456")
-            page.click('input[type="submit"]')
-            page.wait_for_load_state("domcontentloaded")
+            login(page, base, "123456")
+            ok &= log("legacy fixed password rejected", urlsplit(page.url).path == "/login/", page.url)
+            login(page, base, initial_password)
+            ok &= log("generated initial password lands on the password change page",
+                      urlsplit(page.url).path == "/initial-password", page.url)
             page.goto(base + "/", wait_until="domcontentloaded")
-            ok &= log("default password login reaches console",
-                      "/login" not in page.url, page.url)
-            banner = page.locator("#wb-initial-banner")
-            ok &= log("initial-password banner visible", banner.count() == 1
-                      and banner.is_visible())
+            if not log("console directs pending login to password change",
+                       urlsplit(page.url).path == "/initial-password", page.url):
+                return False
+            ok &= log("/api/summary blocked pending password change",
+                      context.request.get(base + "/api/summary").status == 403)
+            ok &= log("healthz remains available pending password change",
+                      context.request.get(base + "/healthz").status == 200)
+            ok &= log("static assets remain available pending password change",
+                      context.request.get(base + "/providers.js").status == 200)
+            page.get_by_role("link", name="退出").click()
+            ok &= log("pending user can log out", urlsplit(page.url).path == "/login/", page.url)
 
-            # 4. 会话 API：共享 cookie 的 /api/summary 应为 200 且标记待改密。
-            resp = page.context.request.get(base + "/api/summary")
-            body = resp.json() if resp.status == 200 else {}
-            ok &= log("/api/summary authorized via browser session",
-                      resp.status == 200
-                      and body.get("permissions", {}).get("initialPassword") is True,
-                      f"status={resp.status}")
-            ok &= log("healthz ok", page.context.request.get(base + "/healthz").status == 200)
-
-            # 5. 关闭提示条（JS 移除 + sessionStorage 记忆），刷新后不再出现。
-            banner.locator('button[aria-label="关闭提示"]').click()
-            page.wait_for_timeout(200)
-            gone = banner.count() == 0 or not banner.is_visible()
-            page.reload(wait_until="domcontentloaded")
-            ok &= log("banner dismiss survives reload", gone
-                      and page.locator("#wb-initial-banner").count() == 0)
-
-            # 6. 退出登录 → 回到登录页，会话 API 变 401。
-            page.click('a:has-text("退出")')
+            login(page, base, initial_password)
+            page.fill('input[name="current_password"]', initial_password)
+            page.fill('input[name="new_password"]', new_password)
+            page.get_by_role("button", name="保存密码").click()
             page.wait_for_load_state("domcontentloaded")
-            ok &= log("logout returns to login", "/login" in page.url, page.url)
+            ok &= log("password change returns to login", urlsplit(page.url).path == "/login/", page.url)
+            ok &= log("/api/summary unauthorized immediately after password change",
+                      context.request.get(base + "/api/summary").status == 401)
+            ok &= log("generated bootstrap file removed after password change", not bootstrap.exists())
+            login(page, base, initial_password)
+            ok &= log("used initial password rejected", urlsplit(page.url).path == "/login/", page.url)
+            login(page, base, new_password)
+            page.goto(base + "/", wait_until="domcontentloaded")
+            if not log("new password reaches console", urlsplit(page.url).path == "/", page.url):
+                return False
+            ok &= log("/api/summary authorized after rotation",
+                      context.request.get(base + "/api/summary").status == 200)
+
+            page.locator("#logoutLink").click()
+            ok &= log("logout returns to login", urlsplit(page.url).path == "/login/", page.url)
             ok &= log("/api/summary unauthorized after logout",
-                      page.context.request.get(base + "/api/summary").status == 401)
+                      context.request.get(base + "/api/summary").status == 401)
+            return ok
         finally:
             browser.close()
 
+
+def main():
+    with serve_app() as (base, bootstrap):
+        print("base =", base)
+        ok = log("fresh loopback console generates a bootstrap file", bootstrap.is_file())
+        if ok:
+            ok = exercise_browser(base, bootstrap)
     print("E2E " + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 

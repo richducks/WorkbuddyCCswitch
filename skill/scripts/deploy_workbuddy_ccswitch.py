@@ -474,10 +474,10 @@ def cmd_deploy(args) -> None:
     compose(repo_dir, "up", "-d", "--build", "--wait", "--wait-timeout", "180")
     print(compose(repo_dir, "ps", "--format", "{{.Name}} {{.Status}}").strip())
     web_host, web_port = ports[8080]
-    print(f"管理网页：http://{web_host}:{web_port}/"
-          "（初始账号 admin，初始密码 123456，仅限 BIND_IP=127.0.0.1；局域网部署先改密或预置 permissions-bootstrap）")
+    print(f"管理网页：http://{web_host}:{web_port}/（初始账号 admin）")
     print(f"媒体面板：http://{web_host}:{web_port}/panel/（沿用控制台登录，无需输入面板密钥）")
-    print("下一步：登录后尽快修改初始密码；再按 README 或 skill/references/remote-hermes.md 配置 Hermes 对接")
+    print("回环首次启动且未预置密码时，请在宿主机私下读取 data/web/permissions-bootstrap 的第一行，登录后按页面完成改密。")
+    print("按 README 或 skill/references/remote-hermes.md 配置 Hermes 对接。")
 
 
 class ProbeValidationError(ValueError):

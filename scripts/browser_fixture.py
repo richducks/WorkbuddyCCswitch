@@ -15,8 +15,11 @@ def stop(_signum, _frame):
     raise SystemExit(0)
 
 
-def main():
-    signal.signal(signal.SIGTERM, stop)
+def create_fixture_app(state: Path, *, bootstrap_password: str | None = None):
+    # The usage dashboard reads WEB_DATA captured at import time.
+    os.environ.update(GW_ROOT=str(state), WEB_DATA=str(state))
+    from permissions import build_permissions_app
+
     controller = SimpleNamespace(
         gateway=SimpleNamespace(alive=lambda: True),
         status=lambda: {"gatewayAlive": True, "accounts": [], "sessions": [],
@@ -25,14 +28,18 @@ def main():
         media_status=lambda: {"available": False},
         provider_registry=SimpleNamespace(list=list),
     )
-    with TemporaryDirectory(prefix="wbcc-e2e-") as state:
-        # The usage dashboard reads WEB_DATA captured at import time.
-        os.environ.update(GW_ROOT=state, WEB_DATA=state)
-        from permissions import build_permissions_app
+    return build_permissions_app(controller, state, bootstrap_password=bootstrap_password, bind_ip="127.0.0.1")
 
-        app = build_permissions_app(controller, Path(state),
-                                    bootstrap_password=os.environ["WB_FIXTURE_PASSWORD"], bind_ip="127.0.0.1")
+
+def main():
+    signal.signal(signal.SIGTERM, stop)
+    with TemporaryDirectory(prefix="wbcc-e2e-") as temp:
+        state = Path(temp)
+        app = create_fixture_app(state, bootstrap_password=os.environ.get("WB_FIXTURE_PASSWORD"))
         server = make_server("127.0.0.1", 0, app, threaded=True)
+        bootstrap = state / "permissions-bootstrap"
+        if bootstrap.is_file():
+            print(f"BOOTSTRAP_PATH={bootstrap}", flush=True)
         print(f"BASE_URL=http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()
 
