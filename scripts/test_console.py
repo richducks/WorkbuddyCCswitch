@@ -426,6 +426,69 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.console.get_session(sid)["output"], "")
         self.assertEqual(list(self.web.glob("login-*.log")), [])
 
+    def test_resume_login_reuses_existing_credential_file(self):
+        # 继续扫码：凭据存在时复用原文件重新登录；三条校验先于 Popen 发生。
+        name = "workbuddy2.json"
+        (self.root / name).write_text("{}")
+        (self.root / (name + ".checkin-only")).write_text("checkin-only\n")
+        with self.assertRaisesRegex(ValueError, "账号文件名无效"):
+            self.console.add_account(file="../escape.json")
+        with self.assertRaisesRegex(ValueError, "账号凭据文件不存在"):
+            self.console.add_account(file="workbuddy9.json")
+        with self.assertRaisesRegex(ValueError, "账号池类型不匹配"):
+            self.console.add_account(file=name, checkin_only=False)
+        proc = Mock(stdout=io.StringIO(), poll=lambda: None)
+        with patch.object(ctrl.subprocess, "Popen", return_value=proc) as spawn, \
+                patch.object(ctrl.threading, "Thread"):
+            result = self.console.add_account(file=name, checkin_only=True)
+        self.assertEqual(result["file"], name)
+        self.assertEqual(spawn.call_args.args[0][3], name)  # [BIN, "login", "-auth", file]
+        self.assertTrue((self.root / (name + ".checkin-only")).is_file())
+
+    def test_remove_account_archives_credential_into_disabled(self):
+        name = "workbuddy2.json"
+        (self.root / name).write_text("{}")
+        self.console.remove_account(name)
+        self.assertFalse((self.root / name).exists())
+        self.assertTrue((self.root / ".disabled" / name).is_file())
+        with self.assertRaisesRegex(ValueError, "凭据文件名无效"):
+            self.console.remove_account("../escape.json")
+        with self.assertRaisesRegex(ValueError, "凭据文件不存在"):
+            self.console.remove_account(name)
+
+    def test_set_account_pool_rejects_move_while_login_is_active(self):
+        name = "workbuddy2.json"
+        (self.root / name).write_text("{}")
+        proc = Mock(stdout=io.StringIO(), poll=lambda: None)
+        with patch.object(ctrl.subprocess, "Popen", return_value=proc), patch.object(ctrl.threading, "Thread"):
+            sid = self.console.add_account(file=name, checkin_only=False)["sessionId"]
+        with self.assertRaisesRegex(ValueError, "请等待扫码登录完成后再移动账号"):
+            self.console.set_account_pool(name, checkin_only=True)
+        self.console.cancel_session(sid)  # cancel 只终止进程，会话仍未标记完成
+        with self.assertRaisesRegex(ValueError, "请等待扫码登录完成后再移动账号"):
+            self.console.set_account_pool(name, checkin_only=True)
+        self.console._pump(self.console.sessions[sid])  # 回收子进程并标记完成后放行
+        self.console.set_account_pool(name, checkin_only=True)
+        self.assertTrue((self.root / (name + ".checkin-only")).is_file())
+
+    def test_expired_login_session_is_stopped_and_marked_expired(self):
+        proc = Mock(stdout=io.StringIO(), poll=lambda: None)
+        with patch.object(ctrl.subprocess, "Popen", return_value=proc), patch.object(ctrl.threading, "Thread"):
+            sid = self.console.add_account()["sessionId"]
+        self.console.sessions[sid].started -= 10**9  # 直接把会话起点置为远超登录超时
+        view = self.console.get_session(sid)
+        self.assertEqual(view["status"], "expired")
+        self.assertEqual(view["loginUrl"], "")
+        proc.terminate.assert_called_once()
+
+    def test_next_filename_skips_disabled_and_checkin_only_names(self):
+        (self.root / "workbuddy2.json").write_text("{}")
+        disabled = self.root / ".disabled"
+        disabled.mkdir(mode=0o700)
+        (disabled / "workbuddy3.json").write_text("{}")
+        (self.root / "workbuddy4.json.checkin-only").write_text("checkin-only\n")
+        self.assertEqual(self.console.next_filename(), "workbuddy5.json")
+
     def test_binding_rejects_wildcard_and_public_addresses(self):
         for addr in ("0.0.0.0", "8.8.8.8", "::"):
             with self.subTest(addr=addr), self.assertRaises(ValueError):
