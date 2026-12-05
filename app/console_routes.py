@@ -31,7 +31,10 @@ def dispatch_console_api(c: Controller, method: str, path: str, query: dict, dat
             checkin_only = data.get("checkinOnly", False)
             if not isinstance(checkin_only, bool):
                 raise ValueError("账号用途参数必须为布尔值")
-            return 200, c.add_account(checkin_only=checkin_only)
+            file = data.get("file")
+            if file is not None and not isinstance(file, str):
+                raise ValueError("账号文件名无效")
+            return 200, c.add_account(checkin_only=checkin_only, file=file)
         if path in ("/api/accounts/move", "/api/accounts/promote"):
             checkin_only = False if path.endswith("/promote") else data.get("checkinOnly")
             if not isinstance(checkin_only, bool):
@@ -48,11 +51,21 @@ def dispatch_console_api(c: Controller, method: str, path: str, query: dict, dat
             c.set_label(str(data.get("file", "")), str(data.get("label", "")))
             return 200, {"ok": True}
         if path == "/api/reserve":
-            reserve = data.get("reserve")
-            if isinstance(reserve, bool) or not isinstance(reserve, (int, float)):
-                raise ValueError("保留额度必须是非负数字")
-            c.set_reserve(str(data.get("file", "")), reserve)
+            floor = data.get("floor", data.get("reserve"))
+            trigger = data.get("trigger")
+            if trigger is not None and (isinstance(trigger, bool) or not isinstance(trigger, (int, float))):
+                raise ValueError("触发消耗值必须是非负数字")
+            if isinstance(floor, bool) or not isinstance(floor, (int, float)):
+                raise ValueError("最低保留值必须是非负数字")
+            c.set_reserve(str(data.get("file", "")), floor, trigger)
             return 200, {"ok": True}
+        if path == "/api/reserve/all":
+            floor = data.get("floor", data.get("reserve"))
+            trigger = data.get("trigger")
+            for label, v in (("最低保留值", floor), ("触发消耗值", trigger)):
+                if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))):
+                    raise ValueError(f"{label}必须是非负数字")
+            return 200, {"ok": True, "count": c.set_reserve_all(floor, trigger)}
         if path == "/api/pins":
             pinned = data.get("pinned")
             if not isinstance(pinned, bool):

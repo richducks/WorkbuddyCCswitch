@@ -132,6 +132,10 @@ func fetchGrowthStatus(ctx context.Context, acc *Account, trace string) (*growth
 	defer resp.Body.Close()
 	const maxGrowthResponse = 1 << 20
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxGrowthResponse+1))
+	// 401 单独识别为凭据失效（在线探测据此判定离线），其余非 2xx / 读取失败保持原语义
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, errAuthRevoked
+	}
 	if readErr != nil || len(raw) > maxGrowthResponse || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, errors.New("响应读取失败")
 	}
@@ -208,9 +212,18 @@ func runGrowthCycle(ctx context.Context) {
 		}
 		growthMu.Unlock()
 		if err != nil {
+			// 在线状态留痕：401 判定离线（凭据失效，需重新扫码）；其余失败仅标记未知，
+			// 避免网络抖动被误报成离线。与成长值共用同一次探测，不新增上游请求。
+			switch {
+			case errors.Is(err, errAuthRevoked):
+				recordLiveness(t.key, "offline", "凭据已失效，需重新扫码", now)
+			case !errors.Is(err, errGrowthUnsupported):
+				recordLiveness(t.key, "unknown", "上游探测失败", now)
+			}
 			log.Printf("[成长值] traceId=%s 阶段=查询上游 结果=失败 类型=%s 说明=单次发送不重试，不影响签到计划", trace, debugErrorType(err))
 			continue
 		}
+		recordLiveness(t.key, "online", "", now)
 		log.Printf("[成长值] traceId=%s 阶段=查询上游 结果=成功 今日已领=%t 待领积分=%.0f 连签=%d 天 宝箱日=%t",
 			trace, g.CheckedIn, g.TodayCredit, g.StreakDays, g.IsStreakDay)
 		// 自动补领仅在计划已过期（随机签到时间已过仍无尝试，或已判 missed）且上游确认

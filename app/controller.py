@@ -292,27 +292,93 @@ class Controller:
     # ---------- reserve quotas (gateway hot-reloads ROOT/reserve.json) ----------
     DEFAULT_RESERVE = 100.0
 
-    def reserves(self) -> dict[str, float]:
+    @staticmethod
+    def _reserve_num(value) -> float | None:
+        """变频参数合法性：非负有限数字，返回 float；否则 None。"""
+        if isinstance(value, (int, float)) and not isinstance(value, bool) \
+                and value == value and 0 <= value < float("inf"):
+            return float(value)
+        return None
+
+    def reserves(self) -> dict[str, dict[str, float]]:
+        """变频保留参数：文件名 → {"floor": 最低保留值, "trigger": 触发消耗值}。
+
+        兼容旧格式（纯数字 = 静态保留线，无滞回）；非法条目忽略，与网关解析规则一致。
+        """
         try:
             data = json.loads(private_read(self.reserves_path))
         except (OSError, ValueError):
             return {}
         if not isinstance(data, dict):
             return {}
-        return {k: v for k, v in data.items()
-                if isinstance(k, str) and isinstance(v, (int, float))
-                and not isinstance(v, bool) and v == v and 0 <= v < float("inf")}
+        out: dict[str, dict[str, float]] = {}
+        for k, v in data.items():
+            if not isinstance(k, str):
+                continue
+            num = self._reserve_num(v)
+            if num is not None:
+                out[k] = {"floor": num, "trigger": num}
+            elif isinstance(v, dict):
+                floor = self._reserve_num(v.get("floor"))
+                if floor is None:
+                    continue
+                trigger = self._reserve_num(v.get("trigger"))
+                # trigger 缺省/非法时按 floor 处理（无滞回），与网关 parseReserveRule 一致
+                if trigger is None:
+                    trigger = floor
+                out[k] = {"floor": floor, "trigger": max(trigger, floor)}
+        return out
 
-    def set_reserve(self, filename: str, reserve: float) -> None:
+    def set_reserve(self, filename: str, floor: float, trigger: float | None = None) -> None:
         if not FILE_RE.match(filename):
             raise ValueError("文件名无效")
-        if not isinstance(reserve, (int, float)) or isinstance(reserve, bool) \
-                or not (0 <= reserve < float("inf")) or reserve != reserve:
-            raise ValueError("保留额度必须是非负数字")
+        floor_v = self._reserve_num(floor)
+        if floor_v is None:
+            raise ValueError("最低保留值必须是非负数字")
+        if trigger is None:
+            trigger_v = floor_v
+        else:
+            trigger_v = self._reserve_num(trigger)
+            if trigger_v is None:
+                raise ValueError("触发消耗值必须是非负数字")
+        if trigger_v < floor_v:
+            raise ValueError("触发消耗值不能低于最低保留值")
         with self._reserves_lock:
             data = self.reserves()
-            data[filename] = reserve
+            data[filename] = {"floor": floor_v, "trigger": trigger_v}
             atomic(self.reserves_path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def set_reserve_all(self, floor: float | None = None, trigger: float | None = None) -> int:
+        """批量配置：把变频保留参数一键应用到磁盘上全部账号凭据，返回覆盖的账号数。
+
+        floor/trigger 至少传一：只传其一时仅覆盖该参数，另一参数沿用各账号当前值。
+        保留线抬高时触发线自动跟随（与单行编辑语义一致）；只调触发线时若低于某账号
+        的保留线则整批拒绝。set_reserve 每次都校验参数，首个非法值会在写入前抛出，
+        天然保证无半写状态。
+        """
+        if floor is None and trigger is None:
+            raise ValueError("请至少提供触发消耗值或最低保留值之一")
+        files = sorted(p.name for p in ROOT.glob("workbuddy*.json")
+                       if p.is_file() and FILE_RE.match(p.name)
+                       and p.name != "workbuddy-status.json")
+        current = self.reserves() if (floor is None or trigger is None) else {}
+        for name in files:
+            if floor is not None and trigger is not None:
+                self.set_reserve(name, floor, trigger)
+                continue
+            rule = current.get(name) or {}
+            f = rule.get("floor", self.DEFAULT_RESERVE)
+            t = rule.get("trigger", f)
+            if floor is not None:
+                f = floor
+                if t < f:
+                    t = f
+            elif trigger is not None:
+                t = trigger
+                if t < f:
+                    raise ValueError(f"{name} 的触发消耗值不能低于最低保留值")
+            self.set_reserve(name, f, t)
+        return len(files)
 
     # ---------- pinned accounts (gateway hot-reloads ROOT/pins.json) ----------
     def pins(self) -> dict[str, int]:
@@ -502,6 +568,25 @@ class Controller:
                 by_file[name] = a
         disk_files = sorted(p.name for p in ROOT.glob("workbuddy*.json") if p.is_file() and FILE_RE.match(p.name))
         all_files = sorted(set(by_file) | set(disk_files))
+        # 评论：同一微信重复登录会生成多个相同 uid 的凭据文件，列表只保留唯一值。
+        # 保留优先级：带手动配置（置顶/顺序/标签/保留参数）的 > 非代签到的 > 编号小的；
+        # 被隐藏的凭据文件原样留在磁盘，可随时恢复。
+        uid_groups: dict[str, list[str]] = {}
+        for name in all_files:
+            uid = (by_file.get(name) or {}).get("uid")
+            if uid:
+                uid_groups.setdefault(uid, []).append(name)
+        hidden: set[str] = set()
+        for names in uid_groups.values():
+            if len(names) < 2:
+                continue
+            def keeper_score(n: str) -> tuple:
+                overridden = n in pins or n in orders or n in labels or n in reserves
+                m = re.match(r"workbuddy(\d+)\.json$", n)
+                return (not overridden, is_checkin_only(n), int(m.group(1)) if m else 10**9)
+            keep = min(names, key=keeper_score)
+            hidden.update(n for n in names if n != keep)
+        all_files = [n for n in all_files if n not in hidden]
         accounts = []
         for i, name in enumerate(all_files, 1):
             a = by_file.get(name)
@@ -527,7 +612,16 @@ class Controller:
             except (KeyError, TypeError, ValueError, OSError, OverflowError):
                 g_day = None
             growth = g if snapshot_fresh and g_day is not None and g_day.isoformat() == today else None
+            # 在线状态（网关周期探测结论 online/offline/unknown）：同样仅接受 fresh 快照，
+            # 网关停更时不透传，避免拿几分钟前的旧结论误报在线。
+            lv = (a or {}).get("liveness") or {}
+            liveness = lv if snapshot_fresh and lv.get("state") in ("online", "offline", "unknown") else None
             expire_at = _epoch(a.get("quotaExpireAt")) if a else None
+            # 评论：登录凭据（refresh token）到期日——网关续期保活每日 22:00 自动刷新全部账号
+            # 并顺延到期时间；只有保活失效（账号离线/未扫码）才会逼近到期，面板据此提示补扫码。
+            cred_expire_at = _epoch(a.get("refreshExpiresAt")) if a else None
+            # 变频保留参数：无自定义时默认 floor=trigger=100（无滞回，等同旧版静态保留线）
+            rule = reserves.get(name) or {"floor": self.DEFAULT_RESERVE, "trigger": self.DEFAULT_RESERVE}
             accounts.append({
                 "file": name,
                 "checkinOnly": checkin_only,
@@ -535,6 +629,10 @@ class Controller:
                 "pinRank": pins.get(name, 0),
                 "seq": orders.get(name, 0),
                 "label": labels.get(name) or f"账号 {i} · {name}",
+                # 评论3：透传微信昵称与保护线状态（昵称来自签到接口自动写入 status.json；
+                # reserveBlocked 由网关变频滞回逻辑计算：跌破最低保留值暂扣，补回到触发消耗值恢复）
+                "nickname": a.get("nickname") if a else None,
+                "reserveBlocked": bool(a.get("reserveBlocked")) if a else False,
                 "loaded": a is not None,
                 "edition": a.get("edition") if a else None,
                 "state": a.get("state") if a else None,
@@ -547,18 +645,26 @@ class Controller:
                     "known": a.get("quotaKnown") if a else None,
                     "expireAt": a.get("quotaExpireAt") if a else None,
                     "batches": (a.get("creditBatches") or []) if snapshot_fresh else [],
-                    "reserve": reserves.get(name, self.DEFAULT_RESERVE) if a else None,
+                    "reserve": rule["floor"],
+                    "trigger": rule["trigger"],
                 } if a else None,
                 "expireAt": expire_at,
                 "expireIn": _expire_in(expire_at),
+                "credentialExpireAt": cred_expire_at,
                 "checkin": checkin,
                 "growth": growth,
+                "liveness": liveness,
                 "eligible": not checkin_only and eligible,
                 "manualEligible": bool(not checkin_only and manual_available and current and c.get("manualReady") is True),
             })
         with self._sessions_lock:
             self._prune_sessions()
             sessions = [self._session_view(s, include_output=False) for s in self.sessions.values()]
+        # 评论：登录凭据到期统计——7 天内到期（含已到期）的账号数与最早到期时间，
+        # 与积分到期预警（expiry_windows）并列展示。
+        now = time.time()
+        cred_soon = sorted(v for v in (acct.get("credentialExpireAt") for acct in accounts)
+                           if v and v <= now + 7 * 86400)
         return {
             "now": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S CST"),
             "version": self.gateway.version,
@@ -566,6 +672,7 @@ class Controller:
             "updatedAt": doc.get("updatedAt"),
             "accounts": accounts,
             "expiry": expiry_windows(accounts),
+            "credExpiry": {"count": len(cred_soon), "earliestAt": cred_soon[0] if cred_soon else None},
             "autoCheckinEnabled": auto_default,
             "sessions": sessions,
             "hermes": self.hermes(),
@@ -675,7 +782,7 @@ class Controller:
         for sid in [sid for sid, s in self.sessions.items() if s.finished_at is not None and s.finished_at < cutoff]:
             del self.sessions[sid]
 
-    def add_account(self, *, checkin_only: bool = False) -> dict:
+    def add_account(self, *, checkin_only: bool = False, file: str | None = None) -> dict:
         if not self._login_lock.acquire(blocking=False):
             raise ValueError("已有登录会话在进行，请等待完成或取消后再试")
         try:
@@ -683,7 +790,17 @@ class Controller:
                 self._prune_sessions()
                 if any(s.finished_at is None for s in self.sessions.values()):
                     raise ValueError("已有登录会话在进行，请等待完成或取消后再试")
-            filename = self.next_filename()
+            if file is not None:
+                # 离线账号「继续扫码」：复用 login -auth 的按文件写凭据能力，重新登录到既有凭据。
+                if not FILE_RE.match(file):
+                    raise ValueError("账号文件名无效")
+                if not (ROOT / file).is_file():
+                    raise ValueError("账号凭据文件不存在，无法继续扫码")
+                if is_checkin_only(file) != checkin_only:
+                    raise ValueError("账号池类型不匹配，请刷新页面后重试")
+                filename = file
+            else:
+                filename = self.next_filename()
             sid = secrets.token_hex(6)
             if checkin_only:
                 atomic(checkin_only_marker(filename), b"checkin-only\n")
