@@ -64,6 +64,11 @@
   .media-panel-link { color: var(--accent); text-decoration: none; font-weight: 600; }
   .media-panel-link:hover { text-decoration: underline; }
   .media-panel-frame { width: 100%; height: 72vh; min-height: 480px; border: 0; border-radius: 10px; background: #0d1117; display: block; }
+  .srcDot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
+  .srcOnline { background: var(--ok); box-shadow: 0 0 0 3px rgba(63,185,80,.18); }
+  .srcOffline { background: var(--muted); box-shadow: 0 0 0 3px rgba(139,148,158,.18); }
+  .srcDead { background: var(--bad); box-shadow: 0 0 0 3px rgba(248,81,73,.18); }
+  .srcUnknown { background: var(--warn); box-shadow: 0 0 0 3px rgba(210,153,34,.18); }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .table-wrap { overflow-x: auto; }
   th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px;
@@ -673,14 +678,18 @@ function renderExpiry(d) {
   const e = d.expiry || {};
   const w3 = e.within3d || {quota: 0, accounts: 0};
   const w7 = e.within7d || {quota: 0, accounts: 0};
-  if (!w7.accounts) { bar.hidden = true; return; }
+  const cr = d.credExpiry || {count: 0};
+  if (!w7.accounts && !cr.count) { bar.hidden = true; return; }
   bar.hidden = false;
   bar.className = 'banner ' + (w3.accounts ? 'bad' : 'warn');
   const earliest = e.earliestAt ? ` · 最早 ${fmtTime(e.earliestAt)}` : '';
   $('#expiryText').innerHTML =
     `7 天内到期 <span class="b-num">${fmtQuota(w7.quota)}</span> 积分（${w7.accounts} 个账号）` +
     (w3.accounts ? `，其中 3 天内 <span class="b-num">${fmtQuota(w3.quota)}</span> 积分（${w3.accounts} 个账号）` : '') +
-    esc(earliest);
+    esc(earliest) +
+    // 评论：登录凭据到期——与积分到期并列提示；续期保活每日 22:00 自动刷新全部账号，
+    // 逼近到期通常意味着账号离线或扫码失效，需要补扫码。
+    (cr.count ? `；登录凭据 <span class="b-num">${cr.count}</span> 个账号 7 天内到期${cr.earliestAt ? `（最早 ${fmtTime(cr.earliestAt)}）` : ''}` : '');
 }
 function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccounts) {
   $(`#${id}Count`).textContent = `共 ${accounts.length} 个`;
@@ -727,6 +736,30 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
       ? `<div class="reserveCell"><label class="reserveField"><span>触发消耗值</span><input type="number" min="0" step="any" class="reserveInput" aria-label="${esc(a.label)}的触发消耗值" data-file="${esc(a.file)}" data-kind="trigger" data-prev="${trigger}" value="${trigger}" title="触发消耗值：积分补回到该值才重新承接调度（空调升回 28 度再启动）；默认与最低保留值相同"></label><label class="reserveField"><span>最低保留值</span><input type="number" min="0" step="any" class="reserveInput" aria-label="${esc(a.label)}的最低保留值" data-file="${esc(a.file)}" data-kind="floor" data-prev="${reserve}" value="${reserve}" title="最低保留值：剩余积分跌破该值即暂停调度（空调降到 21 度停机）；0 表示不保留，默认 100"></label></div>`
       : '—'}</td>`;
     const source = `${esc(a.edition || '未加载')} · ${esc(a.state || (a.loaded ? '?' : '未加载'))}`;
+    const nickBadge = a.nickname && a.nickname !== a.label
+      ? `<span class="badge mute" title="微信昵称（签到数据自动获取）">${esc(a.nickname)}</span>` : '';
+    // 评论：登录凭据（refresh token）到期——网关每日 22:00 续期保活自动刷新全部账号并顺延；
+    // ≤3 天变黄、已过期变红（沿用积分到期配色），提示保活失效时补扫码。
+    const cred = fmtExpire(a.credentialExpireAt);
+    const credNote = cred ? `<span class="file"${cred.cls ? ` style="color:var(--${cred.cls})"` : ''} title="登录凭据到期时间；网关每日 22:00 自动续期刷新全部账号，成功后自动顺延"> · 登录态至 ${cred.text}</span>` : '';
+  // 评论3：来源状态列圆点改用网关周期探测结论（复用成长值每 10 分钟一次的真实凭据查询）：
+  // online=上游可达凭据有效；offline=401 凭据失效，需重新扫码；unknown=探测失败（网络抖动，不误报离线）；
+  // 无探测数据（非 CN 账号 / 网关刚启动未探测 / 快照过期）回退旧的 state==='active' 展示
+  const lv = a.liveness;
+  const legacyOnline = !!a.loaded && a.state === 'active';
+  const online = lv ? lv.state === 'online' : legacyOnline;
+  const lvCls = lv
+    ? (lv.state === 'online' ? 'srcOnline' : lv.state === 'offline' ? 'srcDead' : 'srcUnknown')
+    : (legacyOnline ? 'srcOnline' : 'srcOffline');
+  const lvAt = lv && lv.verifiedAt ? fmtTimeShort(lv.verifiedAt) : '';
+  const lvTitle = !lv
+    ? (legacyOnline ? '在线' : '离线')
+    : lv.state === 'online' ? `在线 · ${lvAt} 验证`
+    : lv.state === 'offline' ? `离线 · ${lv.detail || '凭据已失效，需重新扫码'}（${lvAt} 验证）`
+    : `在线状态未知 · ${lv.detail || '上游探测失败'}（${lvAt} 尝试）`;
+  const srcDot = `<span class="srcDot ${lvCls}" role="img" aria-label="${esc(lvTitle)}" title="${esc(lvTitle)}"></span>`;
+  // 仅确认离线（401）或旧逻辑离线时提供补扫码入口；unknown 不给，避免网络抖动误导操作
+  const rescan = (!lv && !legacyOnline) || (lv && lv.state === 'offline') ? `<div style="margin-top:4px"><button type="button" class="sm rescanBtn" data-file="${file}" data-checkin-only="${!!a.checkinOnly}" title="该账号当前离线：用目标微信重新扫码，重新登录写入 ${file} 后恢复在线">在此账号上继续扫码</button></div>` : '';
     const c = a.checkin;
     const extra = c.attempts ? ` · ${esc(c.attempts)} 次` : '';
     const chk = badge(c.status, c.label + extra);
@@ -762,8 +795,8 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
     const seqCell = id === 'acct' ? `<td class="seqCell" data-label="序号" draggable="${canManageAccounts}" data-file="${file}" title="${canManageAccounts ? '拖动调整消耗顺序' : ''}">${i + 1}</td>` : '';
     return `<tr${id === 'acct' ? ` data-pinned="${pinned ? 1 : 0}"` : ''}>
       ${seqCell}
-      <td class="acctNameCell" title="文件 ${file}">${name}<span class="file"> ${file}</span></td>
-      <td>${source}<span class="file"> · ${a.loaded ? '已加载' : '待热加载'}</span></td>
+      <td class="acctNameCell" title="文件 ${file}">${name}${nickBadge ? ` ${nickBadge}` : ''}<span class="file"> ${file}</span></td>
+      <td>${srcDot}${source}<span class="file"> · ${a.loaded ? '已加载' : '待热加载'}</span>${credNote}${rescan}</td>
       <td data-label="额度（积分）">${quota}</td>
       ${reserveCell}
       <td data-label="今日签到">${chk}${noteLine}</td>
@@ -1015,6 +1048,10 @@ function render(d) {
       button.disabled = false;
     }
   };
+  document.querySelectorAll('.rescanBtn').forEach(b => b.onclick = async () => {
+    if (!(await uiConfirm(`在账号 ${b.dataset.file} 上继续扫码？将打开登录二维码，扫码后凭据写回原文件。`))) return;
+    openLogin(b.dataset.checkinOnly === 'true', b, b.dataset.file);
+  });
   document.querySelectorAll('.moveAccountBtn').forEach(b => b.onclick = async () => {
     const checkinOnly = b.dataset.checkinOnly === 'true';
     const target = checkinOnly ? '代签到' : '微信账号池';
@@ -1336,11 +1373,11 @@ function showLoginProgress(sid, file, generation, checkinOnly, activeCheckinOnly
   poll();
 }
 
-async function startLogin(checkinOnly) {
+async function startLogin(checkinOnly, file) {
   if (loginRequest) return;
   const generation = loginGeneration;
   const btn = $('#startLoginBtn'); btn.disabled = true; btn.textContent = '正在生成…';
-  loginRequest = post('/api/accounts', {checkinOnly});
+  loginRequest = post('/api/accounts', file ? {checkinOnly, file} : {checkinOnly});
   try {
     const s = await loginRequest;
     if (generation === loginGeneration) showLoginProgress(s.sessionId, s.file, generation, checkinOnly);
@@ -1349,7 +1386,7 @@ async function startLogin(checkinOnly) {
   } finally { loginRequest = null; }
 }
 
-async function openLogin(checkinOnly, trigger) {
+async function openLogin(checkinOnly, trigger, file) {
   loginTrigger = trigger;
   setLoginTitle(checkinOnly);
   const generation = ++loginGeneration;
@@ -1365,7 +1402,7 @@ async function openLogin(checkinOnly, trigger) {
     if (sess) showLoginProgress(sess.sessionId, sess.file, generation, checkinOnly, sess.checkinOnly);
     else {
       resetLoginArea(checkinOnly);
-      await startLogin(checkinOnly);
+      await startLogin(checkinOnly, file);
     }
   } catch (e) {
     if (generation !== loginGeneration) return;

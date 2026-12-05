@@ -652,7 +652,14 @@ class Controller:
             except (KeyError, TypeError, ValueError, OSError, OverflowError):
                 g_day = None
             growth = g if snapshot_fresh and g_day is not None and g_day.isoformat() == today else None
+            # 在线状态（网关周期探测结论 online/offline/unknown）：同样仅接受 fresh 快照，
+            # 网关停更时不透传，避免拿几分钟前的旧结论误报在线。
+            lv = (a or {}).get("liveness") or {}
+            liveness = lv if snapshot_fresh and lv.get("state") in ("online", "offline", "unknown") else None
             expire_at = _epoch(a.get("quotaExpireAt")) if a else None
+            # 评论：登录凭据（refresh token）到期日——网关续期保活每日 22:00 自动刷新全部账号
+            # 并顺延到期时间；只有保活失效（账号离线/未扫码）才会逼近到期，面板据此提示补扫码。
+            cred_expire_at = _epoch(a.get("refreshExpiresAt")) if a else None
             # 变频保留参数：无自定义时默认 floor=trigger=100（无滞回，等同旧版静态保留线）
             rule = reserves.get(name) or {"floor": self.DEFAULT_RESERVE, "trigger": self.DEFAULT_RESERVE}
             accounts.append({
@@ -662,6 +669,8 @@ class Controller:
                 "pinRank": pins.get(name, 0),
                 "seq": orders.get(name, 0),
                 "label": labels.get(name) or f"账号 {i} · {name}",
+                # 微信昵称：签到接口自动写入 status.json，与 label 不同时前端展示徽章。
+                "nickname": a.get("nickname") if a else None,
                 # reserveBlocked 由网关变频滞回逻辑计算：跌破最低保留值暂扣，补回到触发消耗值恢复）
                 "reserveBlocked": bool(a.get("reserveBlocked")) if a else False,
                 "loaded": a is not None,
@@ -681,14 +690,21 @@ class Controller:
                 } if a else None,
                 "expireAt": expire_at,
                 "expireIn": _expire_in(expire_at),
+                "credentialExpireAt": cred_expire_at,
                 "checkin": checkin,
                 "growth": growth,
+                "liveness": liveness,
                 "eligible": not checkin_only and eligible,
                 "manualEligible": bool(not checkin_only and manual_available and current and c.get("manualReady") is True),
             })
         with self._sessions_lock:
             self._prune_sessions()
             sessions = [self._session_view(s, include_output=False) for s in self.sessions.values()]
+        # 评论：登录凭据到期统计——7 天内到期（含已到期）的账号数与最早到期时间，
+        # 与积分到期预警（expiry_windows）并列展示。
+        now = time.time()
+        cred_soon = sorted(v for v in (acct.get("credentialExpireAt") for acct in accounts)
+                           if v and v <= now + 7 * 86400)
         return {
             "now": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S CST"),
             "version": self.gateway.version,
@@ -696,6 +712,7 @@ class Controller:
             "updatedAt": doc.get("updatedAt"),
             "accounts": accounts,
             "expiry": expiry_windows(accounts),
+            "credExpiry": {"count": len(cred_soon), "earliestAt": cred_soon[0] if cred_soon else None},
             "autoCheckinEnabled": auto_default,
             "sessions": sessions,
             "hermes": self.hermes(),
@@ -729,7 +746,7 @@ class Controller:
         for sid in [sid for sid, s in self.sessions.items() if s.finished_at is not None and s.finished_at < cutoff]:
             del self.sessions[sid]
 
-    def add_account(self, *, checkin_only: bool = False) -> dict:
+    def add_account(self, *, checkin_only: bool = False, file: str | None = None) -> dict:
         if not self._login_lock.acquire(blocking=False):
             raise ValueError("已有登录会话在进行，请等待完成或取消后再试")
         try:
@@ -737,7 +754,17 @@ class Controller:
                 self._prune_sessions()
                 if any(s.finished_at is None for s in self.sessions.values()):
                     raise ValueError("已有登录会话在进行，请等待完成或取消后再试")
-            filename = self.next_filename()
+            if file is not None:
+                # 离线账号「继续扫码」：复用 login -auth 的按文件写凭据能力，重新登录到既有凭据。
+                if not FILE_RE.match(file):
+                    raise ValueError("账号文件名无效")
+                if not (ROOT / file).is_file():
+                    raise ValueError("账号凭据文件不存在，无法继续扫码")
+                if is_checkin_only(file) != checkin_only:
+                    raise ValueError("账号池类型不匹配，请刷新页面后重试")
+                filename = file
+            else:
+                filename = self.next_filename()
             sid = secrets.token_hex(6)
             if checkin_only:
                 atomic(checkin_only_marker(filename), b"checkin-only\n")

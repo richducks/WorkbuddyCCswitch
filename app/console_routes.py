@@ -31,7 +31,10 @@ def dispatch_console_api(c: Controller, method: str, path: str, query: dict, dat
             checkin_only = data.get("checkinOnly", False)
             if not isinstance(checkin_only, bool):
                 raise ValueError("账号用途参数必须为布尔值")
-            return 200, c.add_account(checkin_only=checkin_only)
+            file = data.get("file")
+            if file is not None and not isinstance(file, str):
+                raise ValueError("账号文件名无效")
+            return 200, c.add_account(checkin_only=checkin_only, file=file)
         if path in ("/api/accounts/move", "/api/accounts/promote"):
             checkin_only = False if path.endswith("/promote") else data.get("checkinOnly")
             if not isinstance(checkin_only, bool):
