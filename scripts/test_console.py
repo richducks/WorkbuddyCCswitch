@@ -97,6 +97,22 @@ class ConsoleTests(unittest.TestCase):
             ):
                 self.assertEqual(self.console.status()["accounts"][0]["quota"]["batches"], expected)
 
+    def test_account_view_passes_reserve_blocked(self):
+        # 变频方案：保护线暂扣状态透传到账号视图，供前端显示「保护线暂扣」徽章。
+        # 与 edition/state 同级身份字段：快照过期仍透传（新鲜度门禁只作用于 creditBatches）
+        now = time.time()
+        account = {"path": "workbuddy.json", "quotaKnown": True, "quotaExpireAt": now + 3600}
+        for updated, details, expected_blocked in (
+            (now, {"reserveBlocked": True}, True),
+            (now, {}, False),
+            (now - 60, {"reserveBlocked": True}, True),
+        ):
+            with self.subTest(details=details), patch.object(
+                self.console, "_status_doc", return_value={"updatedAt": updated, "accounts": [account | details]}
+            ):
+                row = self.console.status()["accounts"][0]
+                self.assertEqual(row["reserveBlocked"], expected_blocked)
+
     def test_account_auto_checkin_overrides_legacy_default_and_survives_move(self):
         from console_routes import dispatch_console_api
 
@@ -120,17 +136,64 @@ class ConsoleTests(unittest.TestCase):
 
     def test_failed_scheduling_write_preserves_previous_config(self):
         for setter, path, initial, update, expected in (
-            (self.console.set_reserve, self.console.reserves_path, 25, 30, 25),
-            (self.console.set_pin, self.console.pins_path, True, False, 1),
+            (self.console.set_reserve, self.console.reserves_path, (25,), (30, 40), {"floor": 25.0, "trigger": 25.0}),
+            (self.console.set_pin, self.console.pins_path, (True,), (False,), 1),
         ):
             with self.subTest(path=path.name):
                 name = "workbuddy.json"
-                setter(name, initial)
+                setter(name, *initial)
                 with patch.object(ctrl.os, "fsync", side_effect=OSError("disk full")):
                     with self.assertRaisesRegex(OSError, "disk full"):
-                        setter(name, update)
+                        setter(name, *update)
                 self.assertEqual(json.loads(path.read_bytes()), {name: expected})
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_reserve_hysteresis_params(self):
+        name = "workbuddy.json"
+        # 变频方案：floor=最低保留值，trigger=触发消耗值；trigger < floor 校验拒绝。
+        self.console.set_reserve(name, 21, 28)
+        self.assertEqual(self.console.reserves()[name], {"floor": 21.0, "trigger": 28.0})
+        with self.assertRaisesRegex(ValueError, "触发消耗值不能低于最低保留值"):
+            self.console.set_reserve(name, 30, 20)
+        with self.assertRaisesRegex(ValueError, "最低保留值必须是非负数字"):
+            self.console.set_reserve(name, -1)
+        # trigger 缺省 = floor（无滞回）；旧格式纯数字读回为无滞回参数。
+        self.console.set_reserve(name, 50)
+        self.assertEqual(self.console.reserves()[name], {"floor": 50.0, "trigger": 50.0})
+        self.console.reserves_path.write_text(json.dumps({"legacy.json": 25}), encoding="utf-8")
+        self.assertEqual(self.console.reserves()["legacy.json"], {"floor": 25.0, "trigger": 25.0})
+        # 批量应用校验与逐账号写入一致。
+        (ctrl.ROOT / name).write_text("{}", encoding="utf-8")
+        count = self.console.set_reserve_all(21, 28)
+        expected = [p.name for p in ctrl.ROOT.glob("workbuddy*.json")
+                    if p.is_file() and p.name != "workbuddy-status.json"]
+        self.assertEqual(count, len(expected))
+        self.assertEqual(self.console.reserves()[name], {"floor": 21.0, "trigger": 28.0})
+
+    def test_reserve_batch_write_failure_preserves_whole_previous_config(self):
+        for name in ("workbuddy.json", "workbuddy2.json"):
+            (self.root / name).write_text("{}")
+        original = {
+            "workbuddy.json": {"floor": 10.0, "trigger": 20.0},
+            "workbuddy2.json": {"floor": 30.0, "trigger": 40.0},
+        }
+        path = self.console.reserves_path
+        path.write_text(json.dumps(original))
+        real_atomic = ctrl.atomic
+        calls = []
+
+        def fail_when_second_account_is_updated(target, payload):
+            document = json.loads(payload)
+            calls.append(document)
+            if document["workbuddy2.json"]["floor"] == 91:
+                raise OSError("disk full")
+            real_atomic(target, payload)
+
+        with patch.object(ctrl, "atomic", side_effect=fail_when_second_account_is_updated):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.console.set_reserve_all(91, 99)
+        self.assertEqual(json.loads(path.read_text()), original)
+        self.assertEqual(len(calls), 1)
 
     def test_existing_blank_token_fails_closed(self):
         token = self.web / "bridge.token"
@@ -181,10 +244,36 @@ class ConsoleTests(unittest.TestCase):
         ):
             self.assertEqual(self.console.model_catalog(), [{"id": "ok", "context_length": 8192}])
 
+    def test_gateway_routes_serve_output_to_container_without_opening_legacy_log(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        legacy = logs / "stdout.log"
+        legacy.symlink_to(self.root / "missing.log")
+        proc = Mock()
+        proc.poll.return_value = 0
+        with patch.object(ctrl.subprocess, "run"), patch.object(ctrl.subprocess, "Popen", return_value=proc) as spawn:
+            gw = ctrl.Gateway()
+            try:
+                gw.start()
+                self.assertIsNone(spawn.call_args.kwargs.get("stdout"))
+                self.assertEqual(spawn.call_args.kwargs["stderr"], ctrl.subprocess.STDOUT)
+                self.assertFalse(legacy.exists(), "must not follow the old log path")
+            finally:
+                gw.stop()
+
+    def test_startup_preserves_legacy_gateway_stdout(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        legacy = logs / "stdout.log"
+        content = b"X" * 24 + b"retained"
+        legacy.write_bytes(content)
+        boot.trim_logs(self.root, keep_bytes=8)
+        self.assertEqual(legacy.read_bytes(), content)
+
     def test_supervisor_backs_off_when_new_children_exit_immediately(self):
         gw = ctrl.Gateway.__new__(ctrl.Gateway)
         crashed = SimpleNamespace(poll=lambda: 1, returncode=1)
-        gw.proc, gw._log, gw._lock, gw._shutdown = crashed, None, threading.Lock(), False
+        gw.proc, gw._lock, gw._shutdown = crashed, threading.Lock(), False
         delays = []
 
         def spawn():

@@ -1,0 +1,88 @@
+# Standalone synthetic restore stack. Run through scripts/fixture_restore_stack.py.
+services:
+  workbuddy-hermes:
+    image: "${RESTORE_MAIN_IMAGE:?set immutable synthetic main image}"
+    pull_policy: never
+    container_name: "${RESTORE_PROJECT:?set synthetic project}-main"
+    restart: "no"
+    networks: [restore]
+    environment:
+      GW_PORT: "8317"
+      BRIDGE_PORT: "8318"
+      WEB_PORT: "8080"
+      WB_NOTIFY_WEBHOOK: ""
+      WB2API_CONTAINER_NAME: "${RESTORE_PROJECT}-media"
+      WB2API_CONFIG: /run/wb2api/config.json
+      FIXTURE_MEDIA_CONFIG: "${RESTORE_MEDIA_CONFIG:?set fixed synthetic media config}"
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+      all_proxy: ""
+    tmpfs:
+      - /data/gateway:mode=0700
+      - /data/web:mode=0700
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        printf '%s\n' 'synthetic-gateway-v1' > /data/gateway/restore-sentinel.txt
+        printf '%s\n' 'synthetic-web-v1' > /data/web/restore-sentinel.txt
+        mkdir -p /run/wb2api
+        chmod 0755 /run/wb2api
+        printenv FIXTURE_MEDIA_CONFIG > /run/wb2api/config.json
+        chmod 0444 /run/wb2api/config.json
+        unset FIXTURE_MEDIA_CONFIG
+        exec docker-entrypoint.sh python3 /app/app/boot.py
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 20s
+
+  wb2api-panel:
+    image: "${RESTORE_MEDIA_IMAGE:?set immutable synthetic media image}"
+    pull_policy: never
+    container_name: "${RESTORE_PROJECT}-media"
+    restart: "no"
+    networks: [restore]
+    environment:
+      FIXTURE_MEDIA_CONFIG: "${RESTORE_MEDIA_CONFIG:?set fixed synthetic media config}"
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+      all_proxy: ""
+    # Root owns the tmpfs mount points. The non-root image user owns its seed files.
+    tmpfs:
+      - /app/auths:mode=1777
+      - /app/data:mode=1777
+      - /app/logs:mode=1777
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        printenv FIXTURE_MEDIA_CONFIG > /app/config.json
+        chmod 0400 /app/config.json
+        unset FIXTURE_MEDIA_CONFIG
+        printf '%s\n' '{}' > /app/data/state.json
+        printf '%s\n' 'synthetic-media-v1' > /app/data/restore-sentinel.txt
+        exec /app/wb2api
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7863/panel/"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 15s
+
+networks:
+  restore:
+    name: "${RESTORE_PROJECT}_restore"
+    driver: bridge
+    internal: true

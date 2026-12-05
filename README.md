@@ -53,7 +53,7 @@ docker compose ps
 
 控制台登录 8 小时后须重新验证，访问页面不会延长有效期。改密后该账号的旧会话不再可用。容器日志中 `workbuddy.security.audit` 记录登录成功、失败及密码轮换事件，不记录用户名、密码或会话内容。
 
-媒体面板通过主控制台的同源入口 `/panel/` 打开，沿用控制台登录与 `media` 权限，无需输入面板密钥；密钥由主控制台在服务端读取并仅用于容器间鉴权，不写入浏览器、URL 或响应。媒体 API 使用 `http://127.0.0.1:7863/v1`，MCP 使用 `http://127.0.0.1:7863/mcp`；直接访问 `http://127.0.0.1:7863/panel/` 仍保留上游密钥门，供独立运维使用。镜像构建时下载并校验固定版本的上游发布包。详见 [媒体部署与验收](docs/WB2API-PANEL-DEPLOYMENT.zh-CN.md)。
+媒体面板通过主控制台的同源入口 `/panel/` 打开，沿用控制台登录与 `media` 权限，无需输入面板密钥；密钥由主控制台在服务端读取并仅用于容器间鉴权，不写入浏览器、URL 或响应。媒体 API 使用 `http://127.0.0.1:7863/v1`，MCP 使用 `http://127.0.0.1:7863/mcp`；直接访问 `http://127.0.0.1:7863/panel/` 仍保留上游密钥门，供独立运维使用。统一入口 `/mcp` 的长调用并发由 `WB_MEDIA_MCP_MAX_INFLIGHT` 控制（1–6，默认 6，超范围或无效配置按 6），为控制台预留 10 个工作线程。超出的调用立即返回 `429 {"retryable": true}`，客户端可稍后重试；客户端中途断开时，控制台取消上游连接并释放工作线程及并发槽位。镜像构建时下载并校验固定版本的上游发布包。详见 [媒体部署与验收](docs/WB2API-PANEL-DEPLOYMENT.zh-CN.md)。
 
 ### 与现有实例并行验收
 
@@ -173,6 +173,10 @@ sqlite3 -readonly "$HOME/.cc-switch/cc-switch.db" '.backup data/web/cc-switch-ex
 
 ## 备份与迁移
 
+合成隔离恢复演练的完整 `init → check → smoke` 命令、预期输出、失败处置和清理核验见 [`docs/S1-01-合成恢复演练操作手册.md`](docs/S1-01-合成恢复演练操作手册.md)。演练只使用合成数据，不读取生产目录，不代表 S1-01 正式备份/恢复通过。
+
+下述 `backup-current.sh`、目录复制及 `stack.env` 恢复是旧版明文运维流程，不具备 S1 加密备份、信任链和隔离恢复验收能力，不能替代合成演练或正式生产恢复门禁。
+
 `data/gateway/` 和 `data/web/` 包含真实凭据和运行状态，不能上传到 Git。跨服务器迁移时，停掉旧实例后通过可信的私有通道复制这两个目录，跳过日志和 Unix 套接字；不要使用同一批账号同时运行两套实例。
 
 恢复备份时请复制为独立文件，不要创建指向备份的硬链接。容器启动会调整已恢复的目录和单链接普通文件的属主，不会跟随符号链接或更改多链接文件的属主。
@@ -190,6 +194,29 @@ bash scripts/backup-current.sh      # 私有备份，退出非零时不可用于
 恢复时保持实例停止，将备份的 `docker-gateway/`、`docker-web/` 分别复制到部署目录的 `data/gateway/`、`data/web/`。如需恢复端口和绑定设置，可从备份中的 `stack.env` 恢复 `.env`；再运行 `docker compose up -d --wait`。
 
 `scripts/rollback.sh` 仅适用于原本就运行了旧版 systemd 网关和用量桥的机器，不是新安装的通用回滚方式。
+
+### 回退旧网关前转换 `reserve.json`
+
+新版控制台会把保留参数保存为 `{"floor": 21.0, "trigger": 28.0}`。不支持滞回参数的旧网关只接受账号名到纯数字的映射，不能读取这种对象值。回退版本前，先停止候选服务，确保没有控制台或人工写入正在修改配置；**未完成转换不得启动旧网关**。
+
+在候选源码目录执行（两个命令使用相同的新备份路径；备份必须事先不存在）：
+
+```bash
+# dry-run：只校验并报告，不写文件
+python3 scripts/downgrade_reserve.py \
+  --reserve data/gateway/reserve.json \
+  --backup data/gateway/reserve.before-legacy.json
+
+# 确认 dry-run 成功后：先以 0600 保存原字节并 fsync，再原子替换为旧格式
+python3 scripts/downgrade_reserve.py \
+  --reserve data/gateway/reserve.json \
+  --backup data/gateway/reserve.before-legacy.json \
+  --apply
+```
+
+转换后的每个数值取 `floor`，旧网关按静态保留线运行；`trigger` 及滞回状态会丢失。原配置保留在指定的 `reserve.before-legacy.json`，失败时不得删除该备份或改用手工猜测的值。工具不会启动、停止或重启任何服务；成功退出后还要核对目标文件确为纯数字映射，才能按经授权的回滚方案切换旧镜像。
+
+该工具只处理 `reserve.json`。候选启动还可能向权限数据库增加 `wb_initial_admin.phase` 并更新状态，因此“转换配置并回退镜像”不是完整的数据库回滚证明；生产切换前仍须在隔离副本完成升级、候选启动、旧版回退演练并取得迁移授权。
 
 WorkBuddy 本身的模型目录在网关更新后刷新。若宿主机 Hermes 配置也要同步 WorkBuddy 的新模型：
 
@@ -249,6 +276,10 @@ curl -i http://127.0.0.1:8318/usage        # 默认端口，未认证应返回 4
 ```bash
 python3 skill/scripts/deploy_workbuddy_ccswitch.py verify --dir . --inference-model kimi-k3-2
 ```
+
+### 服务日志
+
+用 `docker compose logs --tail=200 workbuddy-hermes` 查看 Go 网关和控制台的最新服务日志。两者共用该服务的 Docker `local` 轮转预算（单文件 20 MiB，最多 3 个文件）。已有 `data/gateway/logs/stdout.log` 保留原样，但不再续写；网关自身在数据卷生成的文件日志不受 Docker 轮转控制。登录命令的二维码输出仍单独捕获，不进入服务日志。分享排障日志前先脱敏。
 
 ### 模型切换与推理失败
 

@@ -54,6 +54,11 @@
                   background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; }
   .reserveInput:focus { outline: none; border-color: var(--accent); }
   .reserveInput:disabled { opacity: .45; }
+  .reserveBatch { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; align-items: flex-end; }
+  .reserveBatchTitle { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+  .reserveBatch .reserveInput { width: 64px; }
+  .reserveCell { display: flex; flex-direction: column; gap: 4px; }
+  .reserveField { display: flex; flex-direction: column; gap: 2px; color: var(--muted); font-size: 11px; }
   .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
   .spacer { flex: 1; }
   .media-panel-link { color: var(--accent); text-decoration: none; font-weight: 600; }
@@ -333,6 +338,12 @@
       <div class="banner" id="expiryBar" hidden>
         <span>积分到期预警</span>
         <span id="expiryText"></span>
+      </div>
+      <div class="reserveBatch" id="reserveBatch">
+        <span class="reserveBatchTitle">批量应用到所有账号</span>
+        <label class="reserveField"><span>触发消耗值</span><input type="number" min="0" step="any" class="reserveInput" id="reserveAllTrigger" placeholder="触发" aria-label="批量触发消耗值" title="一键配置：把所有账号的触发消耗值设为该值（积分补回到该值重新承接调度，空调升回 28 度再启动）"></label>
+        <label class="reserveField"><span>最低保留值</span><input type="number" min="0" step="any" class="reserveInput" id="reserveAllFloor" placeholder="保留" aria-label="批量最低保留值" title="一键配置：把所有账号的最低保留值设为该值（跌破即暂停调度，空调降到 21 度停机）；0 表示不保留"></label>
+        <button type="button" class="sm" id="reserveAllBtn">应用批量设置</button>
       </div>
       <div class="table-wrap account-table" id="acctTableWrap">
       <table>
@@ -703,12 +714,17 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
         </li>`;
       }).join('')}</ul>
     </details>` : '<div class="credit-details">暂无批次明细</div>';
+    // 评论3：「保护线暂扣」徽章——剩余积分跌破最低保留值后网关变频暂扣，积分补回到触发消耗值后自动恢复
+    const blockedBadge = a.reserveBlocked
+      ? `<span class="badge bad" title="变频暂扣中：剩余积分跌破最低保留值后被暂停调度，积分补回到触发消耗值后自动恢复">保护线暂扣</span>` : '';
     const quota = q && q.known
-      ? `<span class="quota">${fmtQuota(q.remaining)} / ${fmtQuota(q.total)}</span>${details}`
+      ? `<span class="quota">${fmtQuota(q.remaining)} / ${fmtQuota(q.total)}</span>${blockedBadge ? ` ${blockedBadge}` : ''}${details}`
       : '<span class="empty" style="padding:0">—</span>';
     const reserve = q && q.reserve != null ? q.reserve : 100;
+    const trigger = q && q.trigger != null ? q.trigger : reserve;
+    // 评论：保留积分改为变频方案（空调式滞回）——跌破最低保留值暂停调度，积分补回到触发消耗值恢复
     const reserveCell = a.checkinOnly ? '' : `<td data-label="保留积分">${q
-      ? `<input type="number" min="0" step="any" class="reserveInput" aria-label="${esc(a.label)}的保留积分" data-file="${esc(a.file)}" data-prev="${reserve}" value="${reserve}" title="低于该保留额度的账号不再承接调度；0 表示不保留，默认 100">`
+      ? `<div class="reserveCell"><label class="reserveField"><span>触发消耗值</span><input type="number" min="0" step="any" class="reserveInput" aria-label="${esc(a.label)}的触发消耗值" data-file="${esc(a.file)}" data-kind="trigger" data-prev="${trigger}" value="${trigger}" title="触发消耗值：积分补回到该值才重新承接调度（空调升回 28 度再启动）；默认与最低保留值相同"></label><label class="reserveField"><span>最低保留值</span><input type="number" min="0" step="any" class="reserveInput" aria-label="${esc(a.label)}的最低保留值" data-file="${esc(a.file)}" data-kind="floor" data-prev="${reserve}" value="${reserve}" title="最低保留值：剩余积分跌破该值即暂停调度（空调降到 21 度停机）；0 表示不保留，默认 100"></label></div>`
       : '—'}</td>`;
     const source = `${esc(a.edition || '未加载')} · ${esc(a.state || (a.loaded ? '?' : '未加载'))}`;
     const c = a.checkin;
@@ -929,24 +945,76 @@ function render(d) {
       else if (ev.key === 'Escape' && !cancelBtn.disabled) finish();
     };
   });
-  document.querySelectorAll('.reserveInput').forEach(b => {
+  // 评论：变频保留方案——每行两个填报项：触发消耗值 + 最低保留值（空调式滞回）
+  document.querySelectorAll('td .reserveInput').forEach(b => {
     b.disabled = permissions?.accounts === false;
     b.onchange = () => {
       const prev = b.dataset.prev;
       const v = Number(b.value);
+      const kind = b.dataset.kind || 'floor';
+      const label = kind === 'trigger' ? '触发消耗值' : '最低保留值';
       if (b.value.trim() === '' || !isFinite(v) || v < 0) {
         b.value = prev;
-        toast('保留额度必须是非负数字', true);
+        toast(`${label}必须是非负数字`, true);
         return;
       }
-      if (String(v) === prev) return;
-      post('/api/reserve', {file:b.dataset.file, reserve:v}).then(()=>{
-        b.dataset.prev = String(v);
-        toast(v > 0 ? '已更新保留额度' : '已取消保留额度');
+      const row = b.closest('tr');
+      const tIn = row.querySelector('.reserveInput[data-kind="trigger"]');
+      const fIn = row.querySelector('.reserveInput[data-kind="floor"]');
+      const floorV = Number(fIn.value);
+      let triggerV = Number(tIn.value);
+      if (!isFinite(floorV) || floorV < 0 || !isFinite(triggerV) || triggerV < 0) {
+        b.value = prev;
+        toast('变频参数必须是非负数字', true);
+        return;
+      }
+      // 变频约束：触发消耗值不得低于最低保留值；抬高最低保留值时触发线自动跟随
+      if (kind === 'trigger' && triggerV < floorV) {
+        b.value = prev;
+        toast('触发消耗值不能低于最低保留值', true);
+        return;
+      }
+      if (kind === 'floor' && triggerV < floorV) {
+        triggerV = floorV;
+        tIn.value = triggerV;
+      }
+      if (String(floorV) === fIn.dataset.prev && String(triggerV) === tIn.dataset.prev) return;
+      post('/api/reserve', {file: b.dataset.file, floor: floorV, trigger: triggerV}).then(() => {
+        fIn.dataset.prev = String(floorV);
+        tIn.dataset.prev = String(triggerV);
+        toast(floorV > 0 ? '已更新变频保留方案' : '已取消保留（不保留）');
         load();
-      }).catch(e=>{ b.value = prev; toast(e.message, true); });
+      }).catch(e => {
+        fIn.value = fIn.dataset.prev;
+        tIn.value = tIn.dataset.prev;
+        toast(e.message, true);
+      });
     };
   });
+  // 评论3：保留积分批量配置——一键把同一组变频保留参数应用到所有账号
+  $('#reserveBatch').hidden = permissions?.accounts === false;
+  $('#reserveAllBtn').onclick = async () => {
+    const tIn = $('#reserveAllTrigger'), fIn = $('#reserveAllFloor');
+    const t = Number(tIn.value), f = Number(fIn.value);
+    if (tIn.value.trim() === '' || fIn.value.trim() === '' || !isFinite(t) || t < 0 || !isFinite(f) || f < 0) { toast('请先输入非负的触发消耗值和最低保留值', true); return; }
+    if (t < f) { toast('触发消耗值不能低于最低保留值', true); return; }
+    const hint = (f === 0 && t === 0)
+      ? '把所有账号的保留参数清零（不保留）？'
+      : `把所有账号的触发消耗值设为 ${t}、最低保留值设为 ${f}？`;
+    const button = $('#reserveAllBtn');
+    button.disabled = true;
+    try {
+      if (!(await uiConfirm(hint))) return;
+      const r = await post('/api/reserve/all', {floor: f, trigger: t});
+      toast(`已批量更新 ${r.count} 个账号的变频保留方案`);
+      tIn.value = fIn.value = '';
+      load();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  };
   document.querySelectorAll('.moveAccountBtn').forEach(b => b.onclick = async () => {
     const checkinOnly = b.dataset.checkinOnly === 'true';
     const target = checkinOnly ? '代签到' : '微信账号池';

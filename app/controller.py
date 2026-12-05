@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import shlex
+import socket
 import stat
 import subprocess
 import sys
@@ -52,6 +53,135 @@ AUTO_DISABLED_FILE = "auto-checkin.disabled"
 ACCOUNT_AUTO_CHECKIN_SUFFIX = ".auto-checkin"
 FILE_RE = re.compile(r"^workbuddy[0-9]*\.json$")
 URL_RE = re.compile(r"https://copilot\.tencent\.com/login\?[^\s\u2580-\u25ff]+")
+# Legacy ceilings, deliberately not extended and not configurable: the MCP
+# ceiling is the worst-case blocking video call; the in-flight cap and
+# disconnect cancellation keep console threads free instead.
+MEDIA_MCP_TIMEOUT = 900.0
+CONSOLE_THREADS = 16
+CONSOLE_RESERVED_THREADS = 10
+MEDIA_MCP_MAX_INFLIGHT_DEFAULT = CONSOLE_THREADS - CONSOLE_RESERVED_THREADS
+MEDIA_MCP_POLL_SECONDS = 1.0
+_MCP_GATE: tuple[int, threading.BoundedSemaphore] | None = None
+_MCP_GATE_LOCK = threading.Lock()
+
+
+class MediaReadWatch:
+    """Interrupt blocking HTTP reads without restarting the HTTP parser."""
+
+    def __init__(self, sock, disconnected, timeout):
+        self.sock = sock
+        self.disconnected = disconnected
+        self.deadline = time.monotonic() + timeout
+        self.header_lock = threading.Lock()
+        self.headers_done = False
+        self.stopped = threading.Event()
+        self.cancelled = threading.Event()
+        self.timed_out = threading.Event()
+        self.thread = threading.Thread(target=self.watch, name="media-mcp-read", daemon=True)
+        self.thread.start()
+
+    def watch(self):
+        while not self.stopped.is_set():
+            if self.disconnected():
+                self.cancelled.set()
+            with self.header_lock:
+                if not self.headers_done and time.monotonic() >= self.deadline:
+                    self.timed_out.set()
+            if not (self.cancelled.is_set() or self.timed_out.is_set()):
+                self.stopped.wait(MEDIA_MCP_POLL_SECONDS)
+                continue
+            # HTTPResponse can own the socket after HTTPConnection detaches it.
+            # Shutdown interrupts its buffered read; only the owner closes it.
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            return
+
+    def finish_headers(self):
+        with self.header_lock:
+            if time.monotonic() >= self.deadline:
+                self.timed_out.set()
+            self.headers_done = True
+
+    def close(self):
+        self.stopped.set()
+        self.thread.join()
+
+
+class MediaResponseBody:
+    """Own the upstream response even when WSGI never starts iteration."""
+
+    def __init__(self, response, conn, gate, disconnected, watch):
+        self.response, self.conn, self.gate = response, conn, gate
+        self.disconnected = disconnected
+        self.watch = watch
+        self.closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.closed:
+            raise StopIteration
+        try:
+            if not (self.disconnected and self.disconnected()):
+                chunk = self.response.read1(65536)
+                if chunk and not (self.watch and self.watch.cancelled.is_set()):
+                    return chunk
+        except (OSError, http.client.HTTPException):
+            cancelled = self.watch and self.watch.cancelled.is_set()
+            self.close()
+            if cancelled:
+                raise StopIteration from None
+            raise
+        except BaseException:
+            self.close()
+            raise
+        self.close()
+        raise StopIteration
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        close_media_response(self.conn, self.response, self.gate, self.watch)
+
+
+def close_media_response(conn, response, gate, watch):
+    if watch:
+        watch.close()
+    try:
+        if response is not None:
+            response.close()
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        finally:
+            gate.release()
+
+
+def media_mcp_inflight_limit() -> int:
+    raw = os.environ.get("WB_MEDIA_MCP_MAX_INFLIGHT", "")
+    try:
+        limit = int(raw)
+    except ValueError:
+        return MEDIA_MCP_MAX_INFLIGHT_DEFAULT
+    if limit < 1:
+        return MEDIA_MCP_MAX_INFLIGHT_DEFAULT
+    return min(limit, MEDIA_MCP_MAX_INFLIGHT_DEFAULT)
+
+
+def media_mcp_gate() -> threading.BoundedSemaphore:
+    """One bounded gate per process; rebuilt only when the configured limit changes."""
+    global _MCP_GATE
+    limit = media_mcp_inflight_limit()
+    with _MCP_GATE_LOCK:
+        if _MCP_GATE is None or _MCP_GATE[0] != limit:
+            _MCP_GATE = (limit, threading.BoundedSemaphore(limit))
+        return _MCP_GATE[1]
+
 
 
 def checkin_only_marker(filename: str) -> Path:
@@ -138,7 +268,6 @@ class Gateway:
 
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
-        self._log = None
         self._lock = threading.Lock()
         self._shutdown = False
         self.version = "unknown"
@@ -149,18 +278,7 @@ class Gateway:
         except Exception:
             pass
 
-    def _close_log(self) -> None:
-        if self._log:
-            try:
-                self._log.close()
-            except OSError:
-                pass
-            self._log = None
-
     def _spawn(self) -> None:
-        self._close_log()
-        (ROOT / "logs").mkdir(mode=0o700, exist_ok=True)
-        self._log = (ROOT / "logs" / "stdout.log").open("a", buffering=1)
         env = {**os.environ, "WB_MANUAL_CHECKIN_SOCKET": str(WEB_DATA / "manual-checkin.sock"),
                "WB_AUTO_CHECKIN_DISABLED_FILE": str(WEB_DATA / AUTO_DISABLED_FILE)}
         preserve = WEB_DATA / ".preserve-checkin-once"
@@ -170,9 +288,10 @@ class Gateway:
             pass
         else:
             env["WB_PRESERVE_CHECKIN_SCHEDULE"] = "1"
+        # Only serve inherits the container log stream; account login captures QR output separately.
         self.proc = subprocess.Popen(
             [str(BIN), "serve", "-addr", "0.0.0.0", "-port", str(GW_PORT)],
-            cwd=ROOT, stdout=self._log, stderr=subprocess.STDOUT,
+            cwd=ROOT, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, env=env,
         )
 
@@ -199,7 +318,6 @@ class Gateway:
                 try:
                     self._spawn()
                 except OSError as exc:
-                    self._close_log()
                     print(f"[boot] 网关重启失败：{type(exc).__name__}: {exc}", flush=True)
                 # A successful Popen is not recovery; reset only after a live poll.
                 delay = min(delay * 2, max(poll_seconds, 30))
@@ -217,7 +335,6 @@ class Gateway:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=10)
-            self._close_log()
 
     def alive(self) -> bool:
         proc = self.proc
@@ -292,27 +409,80 @@ class Controller:
     # ---------- reserve quotas (gateway hot-reloads ROOT/reserve.json) ----------
     DEFAULT_RESERVE = 100.0
 
-    def reserves(self) -> dict[str, float]:
+    @staticmethod
+    def _reserve_num(value) -> float | None:
+        """变频参数合法性：非负有限数字，返回 float；否则 None。"""
+        if isinstance(value, (int, float)) and not isinstance(value, bool) \
+                and value == value and 0 <= value < float("inf"):
+            return float(value)
+        return None
+
+    @classmethod
+    def _reserve_rule(cls, floor, trigger=None) -> dict[str, float]:
+        floor_v = cls._reserve_num(floor)
+        if floor_v is None:
+            raise ValueError("最低保留值必须是非负数字")
+        if trigger is None:
+            trigger_v = floor_v
+        else:
+            trigger_v = cls._reserve_num(trigger)
+            if trigger_v is None:
+                raise ValueError("触发消耗值必须是非负数字")
+        if trigger_v < floor_v:
+            raise ValueError("触发消耗值不能低于最低保留值")
+        return {"floor": floor_v, "trigger": trigger_v}
+
+    def reserves(self) -> dict[str, dict[str, float]]:
+        """变频保留参数：文件名 → {"floor": 最低保留值, "trigger": 触发消耗值}。
+
+        兼容旧格式（纯数字 = 静态保留线，无滞回）；非法条目忽略，与网关解析规则一致。
+        """
         try:
             data = json.loads(private_read(self.reserves_path))
         except (OSError, ValueError):
             return {}
         if not isinstance(data, dict):
             return {}
-        return {k: v for k, v in data.items()
-                if isinstance(k, str) and isinstance(v, (int, float))
-                and not isinstance(v, bool) and v == v and 0 <= v < float("inf")}
+        out: dict[str, dict[str, float]] = {}
+        for k, v in data.items():
+            if not isinstance(k, str):
+                continue
+            num = self._reserve_num(v)
+            if num is not None:
+                out[k] = {"floor": num, "trigger": num}
+            elif isinstance(v, dict):
+                floor = self._reserve_num(v.get("floor"))
+                if floor is None:
+                    continue
+                trigger = self._reserve_num(v.get("trigger"))
+                # trigger 缺省/非法时按 floor 处理（无滞回），与网关 parseReserveRule 一致
+                if trigger is None:
+                    trigger = floor
+                out[k] = {"floor": floor, "trigger": max(trigger, floor)}
+        return out
 
-    def set_reserve(self, filename: str, reserve: float) -> None:
+    def set_reserve(self, filename: str, floor: float, trigger: float | None = None) -> None:
         if not FILE_RE.match(filename):
             raise ValueError("文件名无效")
-        if not isinstance(reserve, (int, float)) or isinstance(reserve, bool) \
-                or not (0 <= reserve < float("inf")) or reserve != reserve:
-            raise ValueError("保留额度必须是非负数字")
+        rule = self._reserve_rule(floor, trigger)
         with self._reserves_lock:
             data = self.reserves()
-            data[filename] = reserve
+            data[filename] = rule
             atomic(self.reserves_path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def set_reserve_all(self, floor: float, trigger: float | None = None) -> int:
+        """在一次锁和一次文件替换中更新全部账号，写入失败不留下混合配置。"""
+        rule = self._reserve_rule(floor, trigger)
+        files = sorted(p.name for p in ROOT.glob("workbuddy*.json")
+                       if p.is_file() and FILE_RE.match(p.name)
+                       and p.name != "workbuddy-status.json")
+        if not files:
+            return 0
+        with self._reserves_lock:
+            data = self.reserves()
+            data.update({name: dict(rule) for name in files})
+            atomic(self.reserves_path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+        return len(files)
 
     # ---------- pinned accounts (gateway hot-reloads ROOT/pins.json) ----------
     def pins(self) -> dict[str, int]:
@@ -461,10 +631,13 @@ class Controller:
             conn.close()
 
     def media_mcp(self, *, method: str, body: bytes, content_type: str,
-                  forward_headers: dict):
+                  forward_headers: dict, disconnected=None):
         """把 wb2api 的 MCP 端点透传到统一入口：Authorization 优先透传调用方凭据
         （上游 wb2api 自行校验），缺省时才注入服务端密钥；会话与协议版本头双向保留。
-        MCP 长调用（生视频阻塞分钟级）远超面板代理的 30 秒，因此超时放宽到 900 秒。"""
+        MCP 长调用（生视频阻塞分钟级）远超面板代理的 30 秒，因此沿用 900 秒上限，
+        但不再整段读取：响应按块转发；客户端在上游应答前断开时立刻释放线程并
+        关闭上游连接；同一时刻在途的 MCP 调用受 WB_MEDIA_MCP_MAX_INFLIGHT 限制，
+        超限直接返回 429（可重试），保证控制台状态查询始终有线程可用。"""
         host = os.environ.get("WB2API_CONTAINER_NAME", "wb2api-panel")
         request_headers = {name: value for name, value in forward_headers.items() if value}
         if not request_headers.get("Authorization"):
@@ -472,16 +645,40 @@ class Controller:
             request_headers["Authorization"] = "Bearer " + json.loads(private_read(config))["api_key"]
         if content_type:
             request_headers["Content-Type"] = content_type
-        conn = http.client.HTTPConnection(host, 7863, timeout=900)
+        gate = media_mcp_gate()
+        if not gate.acquire(blocking=False):
+            payload = json.dumps({"error": "媒体网关繁忙，请稍后重试", "retryable": True,
+                                  "inflightLimit": media_mcp_inflight_limit()}, ensure_ascii=False)
+            return 429, payload.encode(), {"Content-Type": "application/json; charset=utf-8",
+                                           "Retry-After": "5"}
+        conn = watch = response = stream = None
         try:
+            conn = http.client.HTTPConnection(host, 7863, timeout=MEDIA_MCP_TIMEOUT)
             conn.request(method, "/mcp", body=body, headers=request_headers)
-            response = conn.getresponse()
-            payload = response.read()
+            sock = getattr(conn, "sock", None)
+            if disconnected is not None and isinstance(sock, socket.socket):
+                watch = MediaReadWatch(sock, disconnected, MEDIA_MCP_TIMEOUT)
+            try:
+                response = conn.getresponse()
+            except (OSError, http.client.HTTPException) as exc:
+                if watch and watch.cancelled.is_set():
+                    return 499, b"", {}
+                if watch and watch.timed_out.is_set():
+                    raise TimeoutError("upstream header timeout") from exc
+                raise
+            if watch:
+                watch.finish_headers()
+                if watch.cancelled.is_set():
+                    return 499, b"", {}
+                if watch.timed_out.is_set():
+                    raise TimeoutError("upstream header timeout")
             headers = {name: value for name, value in response.getheaders()
                        if name.lower() in {"content-type", "mcp-session-id"}}
-            return response.status, payload, headers
+            stream = MediaResponseBody(response, conn, gate, disconnected, watch)
+            return response.status, stream, headers
         finally:
-            conn.close()
+            if stream is None:
+                close_media_response(conn, response, gate, watch)
 
     def status(self) -> dict:
         doc = self._status_doc()
@@ -528,6 +725,8 @@ class Controller:
                 g_day = None
             growth = g if snapshot_fresh and g_day is not None and g_day.isoformat() == today else None
             expire_at = _epoch(a.get("quotaExpireAt")) if a else None
+            # 变频保留参数：无自定义时默认 floor=trigger=100（无滞回，等同旧版静态保留线）
+            rule = reserves.get(name) or {"floor": self.DEFAULT_RESERVE, "trigger": self.DEFAULT_RESERVE}
             accounts.append({
                 "file": name,
                 "checkinOnly": checkin_only,
@@ -535,6 +734,8 @@ class Controller:
                 "pinRank": pins.get(name, 0),
                 "seq": orders.get(name, 0),
                 "label": labels.get(name) or f"账号 {i} · {name}",
+                # reserveBlocked 由网关变频滞回逻辑计算：跌破最低保留值暂扣，补回到触发消耗值恢复）
+                "reserveBlocked": bool(a.get("reserveBlocked")) if a else False,
                 "loaded": a is not None,
                 "edition": a.get("edition") if a else None,
                 "state": a.get("state") if a else None,
@@ -547,7 +748,8 @@ class Controller:
                     "known": a.get("quotaKnown") if a else None,
                     "expireAt": a.get("quotaExpireAt") if a else None,
                     "batches": (a.get("creditBatches") or []) if snapshot_fresh else [],
-                    "reserve": reserves.get(name, self.DEFAULT_RESERVE) if a else None,
+                    "reserve": rule["floor"],
+                    "trigger": rule["trigger"],
                 } if a else None,
                 "expireAt": expire_at,
                 "expireIn": _expire_in(expire_at),

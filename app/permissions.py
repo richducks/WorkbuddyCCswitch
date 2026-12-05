@@ -57,6 +57,7 @@ PERMISSIONS = {
     ("POST", "session/cancel"): "accounts",
     ("POST", "labels"): "accounts",
     ("POST", "reserve"): "accounts",
+    ("POST", "reserve/all"): "accounts",
     ("POST", "pins"): "accounts",
     ("POST", "order"): "accounts",
     ("POST", "checkin/manual"): "checkin",
@@ -459,6 +460,8 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
         # Authorization（Hermes 配置自带 Bearer），缺省时服务端注入内部密钥兜底。
         if not request.headers.get("Authorization"):
             return jsonify(error="缺少媒体网关访问密钥"), 401
+        # waitress 3 exposes a disconnect probe; other servers fall back to the
+        # legacy blocking wait inside the controller.
         status, body, headers = controller.media_mcp(
             method=request.method,
             body=request.get_data(cache=False),
@@ -469,8 +472,20 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
                 "Mcp-Session-Id": request.headers.get("Mcp-Session-Id") or "",
                 "MCP-Protocol-Version": request.headers.get("MCP-Protocol-Version") or "",
             },
+            disconnected=request.environ.get("waitress.client_disconnected"),
         )
-        return Response(body, status=status, headers=headers)
+        try:
+            return Response(body, status=status, headers=headers, direct_passthrough=True)
+        except BaseException:
+            # WSGI cannot close a stream that the route never handed off.
+            try:
+                close = getattr(body, "close", None)
+                if close is not None:
+                    close()
+            except Exception:
+                # A cleanup failure must not replace the response construction error.
+                pass
+            raise
 
     csrf.exempt(media_mcp)
 

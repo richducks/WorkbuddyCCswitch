@@ -56,7 +56,7 @@ index a0ad0e7..10a2401 100644
 @@ -2780,6 +2780,7 @@ func writeStatusSnapshot() error {
  		}
  		as.Reserve = reserveFor(filepath.Base(acc.Path))
- 		as.ReserveBlocked = acc.QuotaKnown && !acc.QuotaUnlimited && as.Reserve > 0 && acc.QuotaRemaining < as.Reserve
+ 		as.ReserveBlocked = reserveBlocked(acc)
 +		as.PinRank = pinRankFor(filepath.Base(acc.Path))
  		if len(acc.ModelStates) > 0 {
  			as.ModelStates = make(map[string]modelStateSnapshot, len(acc.ModelStates))

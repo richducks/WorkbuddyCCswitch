@@ -46,6 +46,8 @@ def main() -> None:
     parser.add_argument("--go", default="", help="Go 可执行文件路径（默认取 PATH 中的 go）")
     parser.add_argument("--goarch", default="", choices=["", "amd64", "arm64"],
                         help="覆盖容器目标架构（默认跟随本机）")
+    parser.add_argument("--source", default="",
+                        help="本地源码镜像路径（替代在线 clone，便于离线/复现；仍校验固定提交）")
     parser.add_argument("--test-suite", choices=("targeted", "full", "race"), default="targeted",
                         help="full/race: test every package and report coverage without building")
     args = parser.parse_args()
@@ -61,8 +63,10 @@ def main() -> None:
 
     root = Path(__file__).resolve().parent.parent
     overlay_dir = root / "gateway-overlay"
-    patches = [overlay_dir / name for name in ("scheduler.patch", "expire-first.patch", "chat-stream-retry.patch", "checkin-only.patch", "reserve.patch", "credit-projection.patch", "growth.patch", "pins.patch", "credit-batches.patch", "resolved-model.patch")]
+    patches = [overlay_dir / name for name in ("scheduler.patch", "expire-first.patch", "chat-stream-retry.patch", "checkin-only.patch", "reserve.patch", "credit-projection.patch", "growth.patch", "pins.patch", "credit-batches.patch", "resolved-model.patch", "error-contract.patch")]
     patches.extend(overlay_dir / name for name in ("tests-reserve-compat.patch", "loopback-fixtures.patch"))
+    # S1-04：预算与错误契约接入上游源码文件（main/messages/responses 等），须在其他补丁之后应用。
+    patches.append(overlay_dir / "error-contract-wiring.patch")
     overlay_go = sorted(overlay_dir.glob("*.go"))
     if not all(patch.is_file() for patch in patches) or not overlay_go:
         fail(f"overlay 不完整：{overlay_dir}")
@@ -70,7 +74,10 @@ def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="wbcc-build-"))
     try:
         src = tmp / "src"
-        sh(["git", "clone", "--quiet", "--depth", "1", "--branch", TAG, "--", UPSTREAM, str(src)])
+        if args.source:
+            sh(["git", "clone", "--quiet", "--no-hardlinks", "--", args.source, str(src)])
+        else:
+            sh(["git", "clone", "--quiet", "--depth", "1", "--branch", TAG, "--", UPSTREAM, str(src)])
         if sh(["git", "rev-parse", "HEAD"], cwd=src).strip() != REVISION:
             fail(f"上游 {TAG} HEAD 与固定提交 {REVISION[:12]} 不符，拒绝构建")
         for patch in patches:
@@ -87,7 +94,7 @@ def main() -> None:
                            cwd=src, env=test_env, check=True)
             return
         print("Running check-in, scheduling and inference resilience tests")
-        sh([str(go_cmd), "test", "-run", r"Checkin|CheckIn|ExpireFirst|EarliestQuotaEnd|ChatStreamRetry|StreamResilien|StreamTimeout|IdleReadCloser|NetworkError|UpstreamRetries|RateLimit|Reserve|Pin|Order|StreamChat.*Tool|ResolvedModel", "."], cwd=src, env=test_env)
+        sh([str(go_cmd), "test", "-run", r"Checkin|CheckIn|ExpireFirst|EarliestQuotaEnd|ChatStreamRetry|StreamResilien|StreamTimeout|IdleReadCloser|NetworkError|UpstreamRetries|RateLimit|Reserve|Pin|Order|StreamChat.*Tool|ResolvedModel|ErrorContract", "."], cwd=src, env=test_env)
 
         build_env = os.environ.copy()
         build_env.update({"GOTOOLCHAIN": "local", "CGO_ENABLED": "0",

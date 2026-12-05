@@ -8,16 +8,25 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 import time
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 
 STATE_FILE = "notify-state.json"
 STATE_TTL = 30 * 86400
 EXPIRY_WARN_DAYS = 3
 KINDS = ("generic", "telegram", "dingtalk", "feishu")
+DISK_WARN_FRACTION = 0.85
+DISK_CHECK_INTERVAL = 3600
+
+
+def disk_usage(path: Path):
+    """Indirection point so tests never depend on the real machine's disk."""
+    return shutil.disk_usage(path)
 
 
 def format_message(kind: str, text: str) -> dict:
@@ -43,6 +52,9 @@ def send(url: str, kind: str, text: str, timeout: float = 10.0) -> None:
             if response.status >= 300:
                 raise ValueError(f"通知服务返回 HTTP {response.status}")
     except urllib.error.HTTPError as exc:
+        # HTTPError keeps the receiver's socket open until closed; close it so a
+        # failing receiver never leaves an unclosed socket (ResourceWarning) behind.
+        exc.close()
         raise ValueError(f"通知服务返回 HTTP {exc.code}") from None
 
 
@@ -50,10 +62,34 @@ def _account_name(account: dict) -> str:
     return str(account.get("label") or account.get("file") or "账号")
 
 
-def pending_alerts(status: dict, notified: dict[str, int], now: float | None = None) -> list[tuple[str, str]]:
+def _beijing_date(now: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(now + 8 * 3600))
+
+
+def disk_alert(usage, notified: dict[str, int], now: float | None = None) -> list[tuple[str, str]]:
+    """One alert per Beijing day once the data volume is at/above DISK_WARN_FRACTION.
+
+    `usage` is an os.statvfs-style result (shutil.disk_usage); None disables the check."""
+    if usage is None or usage.total <= 0:
+        return []
+    used = usage.used / usage.total
+    if used < DISK_WARN_FRACTION:
+        return []
+    now = time.time() if now is None else now
+    key = "disk-high:" + _beijing_date(now)
+    if key in notified:
+        return []
+    gib = 1 << 30
+    return [(key, f"【WorkBuddy】数据目录所在磁盘已用 {used:.0%}（剩余 {usage.free / gib:.1f} GiB），"
+                  f"请清理日志或扩容（告警阈值 {DISK_WARN_FRACTION:.0%}）")]
+
+
+def pending_alerts(status: dict, notified: dict[str, int], now: float | None = None,
+                    disk=None) -> list[tuple[str, str]]:
     """Return [(dedupe key, text)] for conditions that were not alerted yet."""
     now = time.time() if now is None else now
     alerts: list[tuple[str, str]] = []
+    alerts.extend(disk_alert(disk, notified, now))
     for account in status.get("accounts") or []:
         name = _account_name(account)
         checkin = account.get("checkin") or {}
@@ -103,28 +139,75 @@ def save_state(path: Path, state: dict[str, int], now: float | None = None) -> N
     os.chmod(path, 0o600)
 
 
-def notify_once(controller, state_path: Path, url: str, kind: str = "generic", timeout: float = 10.0) -> list[str]:
-    """Send every pending alert once; returns the keys that were delivered."""
+def notify_once(controller, state_path: Path, url: str, kind: str = "generic", timeout: float = 10.0,
+                disk=None) -> list[str]:
+    """Send every pending alert once; returns the keys that were delivered.
+
+    `disk` is the data volume usage; when None the disk check is skipped (callers
+    that want it pass notify.disk_usage(WEB_DATA))."""
     state = load_state(state_path)
     delivered: list[str] = []
-    for key, text in pending_alerts(controller.status(), state):
-        send(url, kind, text, timeout=timeout)
-        state[key] = int(time.time())
-        delivered.append(key)
-    if delivered:
-        save_state(state_path, state)
+    try:
+        for key, text in pending_alerts(controller.status(), state, disk=disk):
+            send(url, kind, text, timeout=timeout)
+            state[key] = int(time.time())
+            delivered.append(key)
+    finally:
+        if delivered:
+            save_state(state_path, state)
     return delivered
 
 
 def run(controller, state_path: Path, url: str, kind: str = "generic",
-        interval: int = 900, stop: threading.Event | None = None) -> None:
+        interval: int = 900, stop: threading.Event | None = None, usage=None) -> None:
     """Background loop used by boot.py; never raises into the caller."""
     stop = stop or threading.Event()
+    usage = usage or disk_usage
     while not stop.is_set():
         try:
-            delivered = notify_once(controller, state_path, url, kind)
+            disk = None
+            try:
+                disk = usage(state_path.parent)
+            except OSError:
+                pass  # an unreadable volume must not stop the account alerts
+            delivered = notify_once(controller, state_path, url, kind, disk=disk)
             for key in delivered:
                 print(f"[notify] 已发送提醒 {key.split(':')[0]}", flush=True)
-        except (OSError, ValueError, urllib.error.URLError) as exc:
+        except (OSError, ValueError, HTTPException) as exc:
             print(f"[notify] 发送失败，稍后重试：{type(exc).__name__}", flush=True)
         stop.wait(interval)
+
+
+def disk_warning(usage, label: str) -> str:
+    """Return a one-line stdout warning when the volume is nearly full, else ''."""
+    if usage.total <= 0 or usage.used / usage.total < DISK_WARN_FRACTION:
+        return ""
+    gib = 1 << 30
+    return (f"[disk] {label}所在磁盘已用 {usage.used / usage.total:.0%}"
+            f"（剩余 {usage.free / gib:.1f} GiB），请清理日志或扩容")
+
+
+def run_disk_watch(volumes: tuple[tuple[str, Path], ...], stop: threading.Event, interval: int = DISK_CHECK_INTERVAL,
+                   usage=None) -> None:
+    """Check the bind volumes and warn on stdout once per volume per Beijing day.
+
+    Callers supply fixed labels so warnings never include volume paths.
+    """
+    usage = usage or disk_usage
+    last_warned: dict[str, str] = {}
+    while not stop.is_set():
+        today = _beijing_date(time.time())
+        for label, path in volumes:
+            if stop.is_set():
+                return
+            try:
+                warning = disk_warning(usage(path), label)
+            except OSError:
+                continue
+            if stop.is_set():
+                return
+            if warning and last_warned.get(label) != today:
+                print(warning, flush=True)
+                last_warned[label] = today
+        if stop.wait(interval):
+            return

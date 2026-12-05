@@ -20,13 +20,44 @@ def create_fixture_app(state: Path, *, bootstrap_password: str | None = None):
     os.environ.update(GW_ROOT=str(state), WEB_DATA=str(state))
     from permissions import build_permissions_app
 
+    reserves = {
+        "workbuddy.json": {"floor": 21.0, "trigger": 28.0},
+        "workbuddy2.json": {"floor": 11.0, "trigger": 18.0},
+    }
+
+    def set_reserve(filename, floor, trigger=None):
+        assert filename in reserves
+        reserves[filename].update(floor=float(floor), trigger=float(trigger if trigger is not None else floor))
+
+    def set_reserve_all(floor, trigger=None):
+        for reserve in reserves.values():
+            reserve.update(floor=float(floor), trigger=float(trigger if trigger is not None else floor))
+        return len(reserves)
+
+    def status():
+        accounts = []
+        for index, (filename, reserve) in enumerate(reserves.items(), 1):
+            accounts.append({
+                "file": filename, "label": f"S0 fixture {index}", "loaded": True,
+                "edition": "plus", "state": "healthy", "checkinOnly": False, "reserveBlocked": False,
+                "quota": {"known": True, "remaining": 100, "total": 200,
+                          "reserve": reserve["floor"], "trigger": reserve["trigger"]},
+                "checkin": {"status": "success", "label": "已签到"},
+            })
+        return {
+            "gatewayAlive": True, "sessions": [], "bridgeUrl": "",
+            "hermes": {"hasKey": False, "providerEntry": {}},
+            "accounts": accounts,
+        }
+
     controller = SimpleNamespace(
         gateway=SimpleNamespace(alive=lambda: True),
-        status=lambda: {"gatewayAlive": True, "accounts": [], "sessions": [],
-                        "hermes": {"hasKey": False, "providerEntry": {}}, "bridgeUrl": ""},
+        status=status,
         usage_snapshot=lambda: {"available": False, "hint": "S0 fixture: no usage data"},
         media_status=lambda: {"reachable": False, "healthy": 0, "total": 0},
         provider_registry=SimpleNamespace(list=list),
+        set_reserve=set_reserve,
+        set_reserve_all=set_reserve_all,
     )
     return build_permissions_app(controller, state, bootstrap_password=bootstrap_password, bind_ip="127.0.0.1")
 
