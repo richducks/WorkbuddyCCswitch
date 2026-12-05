@@ -447,6 +447,61 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("已有一次刷新", second["error"])
         self.assertFalse(self.console._usage_lock.locked())
 
+    def test_usage_snapshot_override_pins_path_without_legacy_fallback(self):
+        # WB_USAGE_SNAPSHOT 显式指定后只读该文件：首选快照损坏时绝不回落到旧版快照
+        override = self.root / "pinned-snapshot.json"
+        override.write_text("{corrupted", encoding="utf-8")
+        (self.web / "usage_snapshot.json").write_text(json.dumps({"kpi": {"cost": 1}, "days": []}))
+        with patch.dict(ctrl.os.environ, {"WB_USAGE_SNAPSHOT": str(override)}):
+            console = ctrl.Controller(SimpleNamespace(version="test", alive=lambda: True))
+        result = console.usage_snapshot()
+        self.assertFalse(result["available"])
+        self.assertIn("暂时无法读取", result["hint"])
+
+    def test_usage_snapshot_override_missing_reports_no_data(self):
+        # 显式指定但文件缺失 = 「尚未生成」提示，与损坏提示可区分，且旧版快照不会被读取
+        missing = self.root / "pinned-snapshot.json"
+        (self.web / "usage_snapshot.json").write_text(json.dumps({"kpi": {"cost": 1}, "days": []}))
+        with patch.dict(ctrl.os.environ, {"WB_USAGE_SNAPSHOT": str(missing)}):
+            console = ctrl.Controller(SimpleNamespace(version="test", alive=lambda: True))
+        result = console.usage_snapshot()
+        self.assertFalse(result["available"])
+        self.assertIn("尚未生成", result["hint"])
+
+    def test_usage_refresh_timeout_keeps_old_snapshot_and_releases_lock(self):
+        (self.web / "usage_snapshot.json").write_text(json.dumps({"kpi": {"cost": 1}, "days": []}))
+        (self.web / "usage_dashboard.html").write_text("previous dashboard", encoding="utf-8")
+        with self._fake_etl_env(), patch.object(ctrl.subprocess, "run",
+                                                side_effect=ctrl.subprocess.TimeoutExpired(cmd="etl", timeout=300)):
+            result = self.console.usage_refresh()
+        self.assertFalse(result["ok"])
+        self.assertIn("超时", result["error"])
+        self.assertEqual(self.console.usage_snapshot()["payload"]["kpi"]["cost"], 1)
+        self.assertEqual((self.web / "usage_dashboard.html").read_text(encoding="utf-8"), "previous dashboard")
+        self.assertEqual(list(self.web.glob(".usage-*")), [])
+        self.assertFalse(self.console._usage_lock.locked())
+
+    def test_usage_refresh_rejects_snapshot_summary_mismatch(self):
+        # ETL 汇总与候选快照请求数不一致时整批拒绝：旧快照/看板不动，临时目录清理，锁释放
+        history = {"kpi": {"requests": 3}, "days": [{"day": "2020-01-01", "req": 3}]}
+        (self.web / "usage_snapshot.json").write_text(json.dumps(history))
+        (self.web / "usage_ledger.db").touch()
+
+        def mismatch_run(argv, env, **kwargs):
+            Path(env["WB_USAGE_SNAPSHOT"]).write_text(json.dumps(
+                {"kpi": {"requests": 7}, "days": [{"day": "2026-12-05", "req": 7}]}))
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"total_requests": 5}), stderr="")
+
+        stderr = io.StringIO()
+        with self._fake_etl_env(), patch.object(ctrl.subprocess, "run", side_effect=mismatch_run), \
+                patch.object(sys, "stderr", stderr):
+            result = self.console.usage_refresh()
+        self.assertFalse(result["ok"])
+        self.assertIn("用量快照与刷新结果不一致", stderr.getvalue())
+        self.assertEqual(self.console.usage_snapshot()["payload"], history)
+        self.assertEqual(list(self.web.glob(".usage-*")), [])
+        self.assertFalse(self.console._usage_lock.locked())
+
     def test_usage_refresh_route_dispatches_to_controller(self):
         from console_routes import dispatch_console_api
 

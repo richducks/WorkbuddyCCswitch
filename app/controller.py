@@ -16,7 +16,6 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -29,6 +28,7 @@ from pathlib import Path
 from checkin import LABELS as CHECKIN_LABELS, atomic, candidates, day, lock, snapshot
 from manual_checkin import request_manual_checkin
 from provider_registry import ProviderRegistry
+from services.usage import UsageService
 
 BJ = timezone(timedelta(hours=8))
 ROOT = Path(os.environ.get("GW_ROOT", "/data/gateway"))
@@ -362,7 +362,6 @@ class Controller:
         self.sessions: dict[str, LoginSession] = {}
         self._sessions_lock = threading.RLock()
         self._login_lock = threading.Lock()
-        self._usage_lock = threading.Lock()  # 序列化「刷新数据」触发的容器内 ETL
         self._labels_lock = threading.Lock()
         self.labels_path = WEB_DATA / "labels.json"
         self._reserves_lock = threading.Lock()
@@ -372,13 +371,11 @@ class Controller:
         self._orders_lock = threading.Lock()
         self.orders_path = ROOT / "order.json"
         self.provider_registry = ProviderRegistry(WEB_DATA / "providers.json")
-        snapshot_override = os.environ.get("WB_USAGE_SNAPSHOT")
-        self.usage_path = Path(snapshot_override) if snapshot_override else WEB_DATA / "usage_console_snapshot.json"
-        # The host ETL can still update its legacy report, but never owns the console snapshot.
-        self._usage_read_paths = (self.usage_path,) if snapshot_override else (
-            self.usage_path, WEB_DATA / "usage_snapshot.json",
-        )
-        self.dashboard_path = WEB_DATA / "usage_dashboard.html"
+        self.usage = UsageService(ROOT, WEB_DATA, private_read)
+        # 兼容别名：拆分前这些状态直接挂在 Controller 上，保留原有访问面
+        self.usage_path = self.usage.snapshot_path
+        self.dashboard_path = self.usage.dashboard_path
+        self._usage_lock = self.usage._lock  # 序列化「刷新数据」触发的容器内 ETL
         self._catalog: list[dict] = []
         self._catalog_refresh_at = 0.0
         self._catalog_fetching = False
@@ -777,89 +774,13 @@ class Controller:
         }
 
     # ---------- usage dashboard ----------
-    @staticmethod
-    def _usage_payload(path: Path) -> dict:
-        data = json.loads(private_read(path))
-        if not isinstance(data, dict) or not isinstance(data.get("kpi"), dict) or not isinstance(data.get("days"), list):
-            raise ValueError("用量快照格式不正确")
-        if type(data["kpi"].get("requests", 0)) is not int:
-            raise ValueError("用量快照缺少有效的请求数")
-        return data
-
     def usage_snapshot(self) -> dict:
         """Read the last successful snapshot without triggering imports."""
-        for path in self._usage_read_paths:
-            try:
-                return {"available": True, "payload": self._usage_payload(path)}
-            except FileNotFoundError:
-                continue
-            except (OSError, ValueError):
-                return {"available": False, "hint": "暂时无法读取用量数据。请联系管理员重新刷新。"}
-        return {"available": False, "hint": "尚未生成用量数据。管理员可点击「刷新数据」，统计已记录的网关请求。"}
-
-    @staticmethod
-    def _usage_keeps_history(previous: dict, current: dict) -> bool:
-        # A matching total can hide a lost day or an entire data source.
-        def reduced(before, after):
-            return type(before) is int and before > 0 and (type(after) is not int or after < before)
-
-        for key in ("requests", "codex_requests", "gateway_requests"):
-            if reduced(previous["kpi"].get(key), current["kpi"].get(key)):
-                return False
-        per_day = {day["day"]: day.get("req") for day in current["days"]}
-        return not any(reduced(day.get("req"), per_day.get(day.get("day"))) for day in previous["days"]
-                       if isinstance(day, dict))
+        return self.usage.snapshot()
 
     def usage_refresh(self) -> dict:
         """Increment the local ledger, then publish a validated snapshot atomically."""
-        if not self._usage_lock.acquire(blocking=False):
-            return {"ok": False, "error": "已有一次刷新正在进行，请稍候再试。"}
-        try:
-            default_etl = Path(__file__).resolve().parents[1] / "scripts/usage_etl/etl_behavior_ledger.py"
-            etl = Path(os.environ.get("WB_ETL_SCRIPT", default_etl))
-            ledger = Path(os.environ.get("WB_LEDGER_DB", WEB_DATA / "usage_ledger.db"))
-            cc_export = WEB_DATA / "cc-switch-export.db"
-            previous = self.usage_snapshot().get("payload")
-            if previous and previous["kpi"].get("requests", 0) and not ledger.is_file():
-                return {"ok": False, "error": "已保留旧用量历史。请先按部署文档迁移原账本，再刷新。"}
-            with tempfile.TemporaryDirectory(prefix=".usage-", dir=self.usage_path.parent) as work:
-                candidate = Path(work) / self.usage_path.name
-                # 看板 HTML 与快照同批生成：先落临时目录，校验通过后一起替换发布，
-                # 校验失败（如历史守卫拦截）时不会留下与快照不一致的半新看板。
-                candidate_html = Path(work) / "usage_dashboard.html"
-                env = {**os.environ,
-                       "BEHAVIOR_LEDGER_DB": str(ledger),
-                       "CC_SWITCH_DB": os.environ.get("CC_SWITCH_DB", str(cc_export) if cc_export.is_file() else ""),
-                       "GW_STATS": os.environ.get("GW_STATS", str(ROOT / "stats.json")),
-                       "WB_USAGE_SNAPSHOT": str(candidate),
-                       "WB_USAGE_HTML": str(candidate_html)}
-                proc = subprocess.run(
-                    [sys.executable, str(etl)], env=env, capture_output=True, text=True, timeout=300,
-                )
-                if proc.returncode != 0:
-                    raise ValueError(proc.stderr.strip()[-1000:] or f"ETL 退出码 {proc.returncode}")
-                summary = json.loads(proc.stdout)
-                if not isinstance(summary, dict) or summary.get("snapshot_error") or summary.get("gateway_error"):
-                    raise ValueError("ETL 未成功生成完整快照")
-                payload = self._usage_payload(candidate)
-                count = payload["kpi"].get("requests")
-                if count is None or count != summary.get("total_requests"):
-                    raise ValueError("用量快照与刷新结果不一致")
-                if previous and not self._usage_keeps_history(previous, payload):
-                    return {"ok": False, "error": "新账本缺少已有历史，已保留上次数据。请检查迁移的账本。"}
-                os.replace(candidate, self.usage_path)
-                if candidate_html.is_file():
-                    os.replace(candidate_html, self.dashboard_path)
-                summary["snapshot_path"] = str(self.usage_path)
-                summary["dashboard_path"] = str(self.dashboard_path)  # ETL 只知临时路径，这里报最终位置
-                return {"ok": True, "summary": summary, "snapshot": {"available": True, "payload": payload}}
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "error": "用量刷新超时，请稍后重试。"}
-        except (OSError, ValueError) as exc:
-            print(f"[usage] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-            return {"ok": False, "error": "用量刷新失败。请检查网关统计、可选数据源和数据目录权限。"}
-        finally:
-            self._usage_lock.release()
+        return self.usage.refresh()
 
     # ---------- accounts ----------
     def next_filename(self) -> str:
