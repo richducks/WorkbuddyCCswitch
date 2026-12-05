@@ -44,7 +44,7 @@
 | S1-04 | P1 | 候选完成（已提交 `23f71f3`） | 三协议 HTTP/终止 SSE 错误契约与每派发重试预算已接线（`error-contract-wiring.patch`）；固定树 `747df3d6` 工程复审确认文档与实现逐条相符。未部署。 |
 | S1-05 | P1 | 候选完成（已提交 `23f71f3`） | `/mcp` 分块转发、断连取消及可重试 429；预留配置（旧版纯数字映射 floor=trigger、批量单锁一次原子替换）及批量确认弹窗修复（混合值不再误报清零）随候选提交；固定树独立工程/产品复审均 PASS。未部署。 |
 | S1-06 | P1 | 候选完成（已提交 `23f71f3`） | Docker 轮转（local 20m×3）、磁盘监控与 webhook 不落 URL/正文/异常随候选提交；断网合成环境验证日志保留边界与启动日志脱敏。未部署、未验证真实上游响应。 |
-| S2-01 | P1 | 待办 | Controller 服务化拆分（行为测试先行） |
+| S2-01 | P1 | 进行中（usage 已拆，行为不变） | Controller 服务化拆分（行为测试先行） |
 | S2-02 | P1 | 待办 | /api/v1 契约 + 类型生成 + 旧客户端兼容 |
 | S2-03 | P2 | 待办 | 补丁清单归档 |
 | S3-01..S3-05 | P1-P3 | 待办 | Vue Web → Tauri → 移动 → 小程序（P1 的 S3-01/S3-02 先行） |
@@ -290,6 +290,14 @@
 - **提交：** 门禁满足后以单里程碑提交 `23f71f3`（"S1-02/04/05/06: credential hardening, error contract, media isolation with reserves, log disk governance"）落库。
 - **状态与剩余门禁：** S1-02/04/05/06 代码完成并提交；生产部署门禁继续未授权：S1-01 正式备份、离线副本写入与真实恢复仍 DEFERRED 未验收，S1-02/03/05/06 的真实部署兼容、真实上游、UAT、切换/回滚与监控均未完成。本轮未启动、停止或重启生产服务，未读取生产凭据，未操作生产数据库或容器。
 - **回滚：** 撤销本轮仅需 `git revert 23f71f3`（或 reset 回 `3276659`）恢复前一基线；无数据、配置或生产运行态变更。
+
+### S2-01：usage 快照服务提取（2026-12-05，隔离工作树）
+
+- **行为测试先行：** 在 `scripts/test_console.py` 新增 4 条兼容断言，拆分前对未修改 `controller.py` 先跑绿（全量 42/42 OK）：WB_USAGE_SNAPSHOT 显式指定后只读该文件、首选快照损坏时不回落旧版快照；显式路径缺失与损坏的提示可区分；ETL 超时分支保留旧快照/旧看板、清理临时目录并释放锁；ETL 汇总与候选快照请求数不一致时整批拒绝（旧数据不动、`[usage]` stderr 保留原因、锁释放）。
+- **提取内容：** 新建 `app/services/usage.py`（`UsageService`：构造期接收 ROOT/WEB_DATA/private_read，快照读取回退链、非阻塞刷新锁、ETL 子进程编排、候选快照校验 + 历史守卫 + `os.replace` 原子发布、超时/OSError/ValueError 分支文案与 stderr 日志，逐行等价迁移）；`controller.py` 删除 usage 实现块（净 −76 行），保留 `usage_snapshot()`/`usage_refresh()` 公共委托入口及 `usage_path`/`dashboard_path`/`_usage_lock` 兼容别名（测试与外部脚本原访问面不变）；调用方 `console_routes.py`、`permissions.py`、`test_permissions.py`、`browser_fixture.py` 均未修改。
+- **验证：** 迁移后同一 4 条断言 OK、全量 `test_console.py` 42/42 OK；统一门禁 `scripts/verify.py python` 退出 0：`pip check` 通过，266 项测试（90.5 秒）全过，总覆盖率 82%，其中 `app/services/usage.py` 98%、`controller.py` 80%。
+- **提交：** 门禁满足后单里程碑提交 `3967bd2`（"S2-01: extract usage snapshot service from controller with behavior parity tests"），不 push。
+- **状态、剩余门禁与回滚：** S2-01 其余服务拆分（gateway/accounts/media 等）未开始；本轮候选未做独立工程/产品复审；生产部署门禁维持原状（未授权、未部署）。撤销本轮仅需 `git revert 3967bd2`（恢复 `9a604f3`）；无数据、配置或生产运行态变更。
 
 ## 终止说明
 
