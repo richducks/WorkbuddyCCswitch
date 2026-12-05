@@ -27,6 +27,9 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe import ProbeValidationError, check_inference_stream
+
 REPO = "https://github.com/richducks/WorkbuddyCCswitch.git"
 BRANCH = "main"
 CC_SWITCH_REPO = "https://api.github.com/repos/farion1231/cc-switch/releases/latest"
@@ -474,77 +477,15 @@ def cmd_deploy(args) -> None:
     compose(repo_dir, "up", "-d", "--build", "--wait", "--wait-timeout", "180")
     print(compose(repo_dir, "ps", "--format", "{{.Name}} {{.Status}}").strip())
     web_host, web_port = ports[8080]
-    print(f"管理网页：http://{web_host}:{web_port}/"
-          "（初始账号 admin，初始密码 123456，仅限 BIND_IP=127.0.0.1；局域网部署先改密或预置 permissions-bootstrap）")
+    print(f"管理网页：http://{web_host}:{web_port}/（初始账号 admin）")
     print(f"媒体面板：http://{web_host}:{web_port}/panel/（沿用控制台登录，无需输入面板密钥）")
-    print("下一步：登录后尽快修改初始密码；再按 README 或 skill/references/remote-hermes.md 配置 Hermes 对接")
-
-
-class ProbeValidationError(ValueError):
-    pass
+    print("回环首次启动且未预置密码时，请在宿主机私下读取 data/web/permissions-bootstrap 的第一行，登录后按页面完成改密。")
+    print("按 README 或 skill/references/remote-hermes.md 配置 Hermes 对接。")
 
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
-
-
-def probe_lines(stream, deadline: float | None):
-    pending = b""
-    received = 0
-    while True:
-        if deadline is not None and time.monotonic() >= deadline:
-            raise TimeoutError("SSE probe deadline expired")
-        chunk = stream.read1(8192)
-        if deadline is not None and time.monotonic() >= deadline:
-            raise TimeoutError("SSE probe deadline expired")
-        if not chunk:
-            if pending:
-                yield pending
-            return
-        received += len(chunk)
-        if received > 2 * 1024 * 1024:
-            raise ProbeValidationError("SSE probe response exceeded 2 MiB")
-        *lines, pending = (pending + chunk).split(b"\n")
-        yield from lines
-
-
-def check_inference_stream(stream, model: str, started: float,
-                           deadline: float | None = None) -> tuple[float, float]:
-    first = None
-    content = []
-    finish = None
-    reported_model = False
-    for line in probe_lines(stream, deadline):
-        if not line.startswith(b"data:"):
-            continue
-        data = line[5:].strip()
-        if data == b"[DONE]":
-            if finish != "stop":
-                raise ProbeValidationError("SSE did not finish with stop")
-            if not reported_model:
-                raise ProbeValidationError("SSE did not report a model")
-            if first is None or "".join(content).strip() != "WBCC_OK":
-                raise ProbeValidationError("SSE reply did not match the probe marker")
-            return first, time.monotonic() - started
-        event = json.loads(data)
-        if not isinstance(event, dict) or "error" in event:
-            raise ProbeValidationError("SSE returned an error event")
-        if "model" in event:
-            if event["model"] != model:
-                raise ProbeValidationError("SSE returned an unexpected model")
-            reported_model = True
-        for choice in event.get("choices") or []:
-            if choice.get("index", 0) != 0:
-                continue
-            delta = choice.get("delta") or {}
-            text = delta.get("content")
-            if text:
-                if first is None:
-                    first = time.monotonic() - started
-                content.append(text)
-            finish = choice.get("finish_reason") or finish
-    raise ProbeValidationError("SSE ended without [DONE]")
 
 
 def verify_gateway(repo_dir: Path, host: str, port: int, model: str | None) -> None:

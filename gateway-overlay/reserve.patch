@@ -7,7 +7,7 @@ index 1d17582..e39d5a3 100644
  		}
  	}
 +	if reserveBlocked(acc) {
-+		return false, "剩余积分低于保留额度"
++		return false, "剩余积分跌破最低保留值（变频暂扣）"
 +	}
  	modelAccountFilterMu.RLock()
  	rule, configured := modelAccountFilters[normalizeModelName(model)]
@@ -34,7 +34,7 @@ index 045524a..9bee5ea 100644
  			as.QuotaExpireAt = acc.QuotaExpireAt.Unix()
  		}
 +		as.Reserve = reserveFor(filepath.Base(acc.Path))
-+		as.ReserveBlocked = acc.QuotaKnown && !acc.QuotaUnlimited && as.Reserve > 0 && acc.QuotaRemaining < as.Reserve
++		as.ReserveBlocked = reserveBlocked(acc)
  		if len(acc.ModelStates) > 0 {
  			as.ModelStates = make(map[string]modelStateSnapshot, len(acc.ModelStates))
  			for model, state := range acc.ModelStates {

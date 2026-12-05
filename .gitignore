@@ -5,6 +5,8 @@
 /data/
 /backup/
 /bin/
+# 浏览器验证依赖由 npm ci 按 lock 安装，不入库
+/tests/browser/node_modules/
 __pycache__/
 *.py[cod]
 *.log

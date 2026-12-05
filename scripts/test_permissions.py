@@ -1,15 +1,25 @@
 #!/usr/bin/env python3
 """Exercise the actual FAB session and WorkBuddy authorization with isolated data."""
+import io
 import re
+import stat
+from contextlib import redirect_stdout, redirect_stderr
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
+from sqlalchemy import text
+from werkzeug.security import generate_password_hash
+
 from permissions import build_permissions_app
+
+ADMIN_PASSWORD = "Synthetic-Admin-481!"
+ROTATED_PASSWORD = "Synthetic-Rotated-693!"
+LEGACY_PASSWORD = "123456"
 
 
 class PermissionsTests(unittest.TestCase):
@@ -19,6 +29,7 @@ class PermissionsTests(unittest.TestCase):
         self.root = Path(work.name)
         self.controller = Mock()
         self.controller.gateway.alive.return_value = True
+        self.controller.media_mcp.return_value = (200, b"synthetic", {})
         self.controller.status.return_value = {
             "gatewayAlive": True,
             "hermes": {"hasKey": True, "keyMasked": "secret-fragment", "providerEntry": {}},
@@ -27,8 +38,25 @@ class PermissionsTests(unittest.TestCase):
         self.app = self.build()
         self.client = self.app.test_client()
 
-    def build(self, password="123456", bind_ip="127.0.0.1"):
-        return build_permissions_app(self.controller, self.root, bootstrap_password=password, bind_ip=bind_ip)
+    def build(self, password=ADMIN_PASSWORD, bind_ip="127.0.0.1", root=None):
+        return build_permissions_app(self.controller, self.root if root is None else root,
+                                     bootstrap_password=password, bind_ip=bind_ip)
+
+    def fresh(self, bind_ip="127.0.0.1"):
+        root = self.root / "fresh"
+        self.client = self.build(password=None, bind_ip=bind_ip, root=root).test_client()
+        return root
+
+    def make_legacy_database(self, pending):
+        with self.app.app_context():
+            sm = self.app.appbuilder.sm
+            admin = sm.find_user(username="admin")
+            admin.password = generate_password_hash(LEGACY_PASSWORD)
+            self.app.appbuilder.session.execute(text("DROP TABLE wb_initial_admin"))
+            if pending:
+                self.app.appbuilder.session.execute(text("CREATE TABLE wb_initial_admin (user_id INTEGER PRIMARY KEY)"))
+                self.app.appbuilder.session.execute(text("INSERT INTO wb_initial_admin VALUES (:id)"), {"id": admin.id})
+            self.app.appbuilder.session.commit()
 
     def csrf(self, path):
         response = self.client.get(path)
@@ -39,11 +67,85 @@ class PermissionsTests(unittest.TestCase):
             "username": user, "password": password, "csrf_token": self.csrf("/login/"),
         })
 
-    def change_password(self, old="123456", new="A7b2C9"):
+    def change_password(self, old=ADMIN_PASSWORD, new=ROTATED_PASSWORD):
         return self.client.post("/initial-password", data={
             "current_password": old, "new_password": new,
             "csrf_token": self.csrf("/initial-password"),
         })
+
+    def test_browser_session_expires_eight_hours_after_login_despite_cookie_refresh(self):
+        start = 1_800_000_000
+        self.controller.usage_refresh.return_value = {"ok": True}
+        with patch("time.time", return_value=start) as clock:
+            self.assertEqual(self.login("admin", ADMIN_PASSWORD).status_code, 302)
+            self.assertEqual(self.client.get("/api/summary").status_code, 200)
+            clock.return_value = start + 8 * 3600 - 1
+            with self.client.session_transaction() as saved:
+                saved["locale"] = "en"  # Force a cookie rewrite during an active session.
+            self.assertEqual(self.client.get("/api/summary").status_code, 200)
+            csrf = re.search(r'name="wb-csrf" content="([^"]+)"', self.client.get("/").text)[1]
+            clock.return_value += 1
+            self.assertEqual(self.client.post("/api/usage/refresh", json={}, headers={
+                "X-CSRFToken": csrf,
+            }).status_code, 401)
+            self.controller.usage_refresh.assert_not_called()
+            self.assertEqual(self.client.get("/api/summary").status_code, 401)
+            self.assertEqual(self.client.get("/").location, "/login/?next=/")
+            self.assertEqual(self.login("admin", ADMIN_PASSWORD).status_code, 302)
+            self.assertEqual(self.client.get("/api/summary").status_code, 200)
+
+    def test_browser_session_without_login_metadata_requires_reauthentication(self):
+        # An authenticated cookie issued before the new session checks.
+        with self.client.session_transaction() as saved:
+            with self.app.app_context():
+                saved["_user_id"] = str(self.app.appbuilder.sm.find_user(username="admin").id)
+        self.assertEqual(self.client.get("/api/summary").status_code, 401)
+
+    def test_own_password_change_invalidates_current_and_other_browser_sessions(self):
+        other = self.client
+        self.assertEqual(self.login("admin", ADMIN_PASSWORD).status_code, 302)
+        self.client = self.app.test_client()
+        self.assertEqual(self.login("admin", ADMIN_PASSWORD).status_code, 302)
+        cookie = self.client.get_cookie("wb_permissions")
+
+        self.assertEqual(self.change_password().location, "/login/")
+        self.assertEqual(self.client.get("/api/summary").status_code, 401)
+        self.assertEqual(other.get("/api/summary").status_code, 401)
+        self.client.set_cookie("wb_permissions", cookie.value)
+        self.assertEqual(self.client.get("/api/summary").status_code, 401)
+        self.assertEqual(self.login("admin", ROTATED_PASSWORD).status_code, 302)
+        self.assertEqual(self.client.get("/api/summary").status_code, 200)
+
+    def test_fab_own_password_reset_invalidates_browser_session_and_audits_rotation(self):
+        self.assertEqual(self.login("admin", ADMIN_PASSWORD).status_code, 302)
+        path = "/resetmypassword/form"
+        token = self.csrf(path)
+        with self.assertLogs("workbuddy.security.audit", level="INFO") as audit:
+            response = self.client.post(path, data={
+                "password": ROTATED_PASSWORD, "conf_password": ROTATED_PASSWORD, "csrf_token": token,
+            })
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(self.client.get("/api/summary").status_code, 401)
+        self.assertEqual([record.getMessage() for record in audit.records], ["password_rotated"])
+        self.assertEqual(self.login("admin", ROTATED_PASSWORD).status_code, 302)
+        self.assertEqual(self.client.get("/api/summary").status_code, 200)
+
+    def test_security_audit_emits_only_fixed_event_names(self):
+        with self.assertLogs("workbuddy.security.audit", level="INFO") as audit:
+            self.login("submitted-user", "synthetic-failed-password")
+            self.login("admin", "synthetic-failed-password")
+            self.login("admin", ADMIN_PASSWORD)
+            self.change_password(old="incorrect")
+            self.change_password()
+        self.assertEqual([(record.msg, record.args) for record in audit.records], [
+            ("login_failure", ()), ("login_failure", ()), ("login_success", ()),
+            ("password_rotated", ()),
+        ])
+
+    def test_fab_does_not_log_attempted_username_on_login_failure(self):
+        with self.assertNoLogs("flask_appbuilder.security", level="INFO"):
+            self.login("submitted-user", "synthetic-failed-password")
+            self.login("admin", "synthetic-failed-password")
 
     def test_account_pages_use_simplified_chinese_with_a_previous_english_session(self):
         with self.client.session_transaction() as saved:
@@ -52,7 +154,7 @@ class PermissionsTests(unittest.TestCase):
         self.assertIn("用户名", login.text)
         self.assertIn("密码", login.text)
         self.assertNotIn(">Sign In<", login.text)
-        self.login("admin", "123456")
+        self.login("admin", ADMIN_PASSWORD)
         for path, labels in (
             ("/users/userinfo/", ("用户信息", "用户名", "重设密码")),
             ("/users/list/", ("用户列表", "用户名", "用户组", "取消")),
@@ -65,39 +167,157 @@ class PermissionsTests(unittest.TestCase):
             for label in labels:
                 self.assertIn(label, response.text, path)
 
-    def test_default_seed_allows_open_box_login_and_flags_pending_password(self):
-        # 开箱即用：没有 bootstrap 文件时 admin/123456 直接可用，API 不再强制阻断改密。
+    def test_fresh_loopback_requires_generated_password_and_reuses_it_on_restart(self):
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            root = self.fresh(bind_ip="127.0.0.2")
+        bootstrap = root / "permissions-bootstrap"
+        self.assertTrue(bootstrap.is_file(), "fresh loopback must create a bootstrap file")
+        self.assertEqual(stat.S_IMODE(bootstrap.stat().st_mode), 0o600)
+        password = bootstrap.read_text().splitlines()[0]
+        self.assertGreaterEqual(len(password), 40)
+        self.assertFalse(password in output.getvalue(), "startup printed the bootstrap password")
         self.assertEqual(self.client.get("/healthz").status_code, 200)
-        self.assertEqual(self.login("admin", "123456").status_code, 302)
-        summary = self.client.get("/api/summary")
-        self.assertEqual(summary.status_code, 200)
-        self.assertTrue(summary.json["permissions"]["initialPassword"])
-        console = self.client.get("/")
-        self.assertIn("wb-initial-banner", console.text)
-        self.assertIn("默认密码 123456", console.text)
-        # 改密后标记消失，提示条不再注入。
-        self.assertEqual(self.change_password().status_code, 302)
-        summary = self.client.get("/api/summary")
-        self.assertEqual(summary.status_code, 200)
-        self.assertFalse(summary.json["permissions"]["initialPassword"])
-        self.assertNotIn("wb-initial-banner", self.client.get("/").text)
+        self.assertEqual(self.client.get("/initial-password").location, "/login/")
+        self.login("admin", LEGACY_PASSWORD)
+        self.assertEqual(self.client.get("/api/summary").status_code, 401)
 
-    def test_password_change_validation_and_restart_persistence(self):
-        self.assertEqual(self.client.get("/api/summary", headers={
-            "Authorization": "Basic YWRtaW46Zml4dHVyZS10b2tlbg==",
-        }).status_code, 401)
-        self.assertEqual(self.login("admin", "123456").status_code, 302)
-        wrong_password = self.change_password(old="incorrect")
-        self.assertIn("当前密码错误", wrong_password.text)
-        short_password = self.change_password(new="A7b2C")
-        self.assertIn("6 至 256 字符", short_password.text)
-        same_as_default = self.change_password(new="123456")
-        self.assertIn("默认密码", same_as_default.text)
-        # 失败的修改不消耗待改密标记。
-        self.assertTrue(self.client.get("/api/summary").json["permissions"]["initialPassword"])
-        self.assertEqual(self.change_password().status_code, 302)
+        self.client = self.build(password=None, root=root).test_client()
+        self.assertTrue(password == bootstrap.read_text().splitlines()[0], "bootstrap changed on restart")
+        self.assertEqual(self.login("admin", password).status_code, 302)
+        for path in ("/login/", "/", "/initial-password", "/api/summary", "/permissions-bootstrap"):
+            response = self.client.get(path, follow_redirects=True)
+            self.assertFalse(password in response.text, f"bootstrap password leaked from {path}")
+        self.assertEqual(self.client.get("/").location, "/initial-password")
+        self.assertEqual(self.client.get("/api/summary").status_code, 403)
+        self.assertEqual(self.change_password(old=password).status_code, 302)
+        self.assertFalse(bootstrap.exists(), "rotated generated bootstrap should be removed")
+        self.assertEqual(self.client.get("/api/summary").status_code, 401)
+        self.assertEqual(self.login("admin", ROTATED_PASSWORD).status_code, 302)
         self.assertFalse(self.client.get("/api/summary").json["permissions"]["initialPassword"])
-        # 改密后 CSRF/越权防护保持不变。
+
+        self.client = self.build(password=None, root=root, bind_ip="192.168.1.2").test_client()
+        self.login("admin", password)
+        self.assertEqual(self.client.get("/api/summary").status_code, 401)
+        self.assertEqual(self.login("admin", ROTATED_PASSWORD).status_code, 302)
+        self.assertEqual(self.client.get("/api/summary").status_code, 200)
+
+    def test_generated_bootstrap_survives_failure_before_database_seed(self):
+        root = self.root / "retry"
+        with patch("permissions.generate_password_hash", side_effect=RuntimeError("synthetic seed failure")):
+            with self.assertRaisesRegex(RuntimeError, "synthetic seed failure"):
+                self.build(password=None, root=root)
+        bootstrap = root / "permissions-bootstrap"
+        self.assertTrue(bootstrap.is_file(), "write the bootstrap before seeding the database")
+        password = bootstrap.read_text().splitlines()[0]
+        with self.assertRaisesRegex(RuntimeError, "permissions-bootstrap"):
+            self.build(password=None, root=root, bind_ip="192.168.1.2")
+        self.client = self.build(password=None, root=root).test_client()
+        self.assertTrue(password == bootstrap.read_text().splitlines()[0], "retry replaced the bootstrap")
+        self.assertEqual(self.login("admin", password).status_code, 302)
+        self.assertEqual(self.client.get("/api/summary").status_code, 403)
+        with self.assertRaisesRegex(RuntimeError, "修改初始密码"):
+            self.build(password=ADMIN_PASSWORD, root=root, bind_ip="192.168.1.2")
+
+    def test_existing_database_with_renamed_admin_does_not_seed_another_admin(self):
+        with self.app.app_context():
+            sm = self.app.appbuilder.sm
+            admin = sm.find_user(username="admin")
+            admin.username = "fixture-owner"
+            self.app.appbuilder.session.execute(text("DROP TABLE wb_initial_admin"))
+            self.app.appbuilder.session.commit()
+
+        app = self.build(password=None, bind_ip="192.168.1.2")
+        self.assertFalse((self.root / "permissions-bootstrap").exists())
+        with app.app_context():
+            self.assertIsNone(app.appbuilder.sm.find_user(username="admin"))
+        self.client = app.test_client()
+        self.login("fixture-owner", ADMIN_PASSWORD)
+        self.assertEqual(self.client.get("/api/summary").status_code, 200)
+
+    def test_pending_gate_covers_all_route_families_with_valid_session_and_csrf(self):
+        self.make_legacy_database(pending=True)
+        self.client = self.build().test_client()
+        password = LEGACY_PASSWORD
+        bearer = {"Authorization": "Bearer fixture-media"}
+        self.assertEqual(self.client.get("/mcp", headers=bearer).status_code, 403)
+        self.assertEqual(self.login("admin", password).status_code, 302)
+        csrf = self.csrf("/initial-password")
+        for path in ("/", "/index.html", "/usage/dashboard", "/panel/", "/security/",
+                     "/users/list/", "/roles/list/", "/resetmypassword/form"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).location, "/initial-password")
+        for path in ("/api/summary", "/api/hermes/key", "/panel/api/overview", "/mcp"):
+            self.assertEqual(self.client.get(path, headers=bearer).status_code, 403, path)
+        headers = {**bearer, "X-CSRFToken": csrf, "Origin": "http://localhost"}
+        for path in ("/api/accounts/move", "/panel/api/proxies", "/mcp", "/resetmypassword/form",
+                     "/resetpassword/form", "/users/add"):
+            self.assertEqual(self.client.post(path, json={}, headers=headers).status_code, 403, path)
+        self.controller.status.assert_not_called()
+        self.controller.set_account_pool.assert_not_called()
+        self.controller.media_proxy.assert_not_called()
+        self.controller.media_mcp.assert_not_called()
+        self.assertEqual(self.client.get("/logout/").status_code, 302)
+        self.assertEqual(self.client.get("/initial-password").location, "/login/")
+
+    def test_legacy_upgrade_keeps_password_but_limits_it_to_local_rotation(self):
+        for pending in (False, True):
+            with self.subTest(old_pending_marker=pending):
+                self.make_legacy_database(pending)
+                with self.assertRaisesRegex(RuntimeError, "修改初始密码"):
+                    self.build(bind_ip="192.168.1.2")
+                self.client = self.build().test_client()
+                self.assertFalse((self.root / "permissions-bootstrap").exists())
+                self.login("admin", ADMIN_PASSWORD)
+                self.assertEqual(self.client.get("/api/summary").status_code, 401)
+                self.assertEqual(self.login("admin", LEGACY_PASSWORD).status_code, 302)
+                self.assertEqual(self.client.get("/api/summary").status_code, 403)
+                self.assertEqual(self.client.get("/").location, "/initial-password")
+                self.assertEqual(self.change_password(old=LEGACY_PASSWORD).status_code, 302)
+                self.assertEqual(self.client.get("/api/summary").status_code, 401)
+                self.assertEqual(self.login("admin", ROTATED_PASSWORD).status_code, 302)
+                self.assertEqual(self.client.get("/api/summary").status_code, 200)
+
+    def test_bootstrap_sessions_cannot_gain_application_access_after_rotation(self):
+        # Get a session before the upgrade so this also exercises pre-existing cookies.
+        self.login("admin", ADMIN_PASSWORD)
+        old_session = self.client
+        self.make_legacy_database(pending=True)
+        app = self.build()
+        self.client = app.test_client()
+        self.login("admin", LEGACY_PASSWORD)
+        pending_session = self.client
+        self.client = app.test_client()
+        self.login("admin", LEGACY_PASSWORD)
+
+        self.assertEqual(self.change_password(old=LEGACY_PASSWORD).status_code, 302)
+        self.assertEqual(self.client.get("/api/summary").status_code, 401)
+        self.assertEqual(pending_session.get("/api/summary").status_code, 401)
+        cookie = old_session.get_cookie("wb_permissions")
+        self.client = self.build().test_client()
+        self.client.set_cookie("wb_permissions", cookie.value)
+        self.assertEqual(self.client.get("/api/summary").status_code, 401)
+        self.assertEqual(self.login("admin", ROTATED_PASSWORD).status_code, 302)
+        self.assertEqual(self.client.get("/api/summary").status_code, 200)
+
+    def test_pending_password_change_requires_current_password_csrf_and_same_origin(self):
+        self.make_legacy_database(pending=True)
+        self.client = self.build().test_client()
+        password = LEGACY_PASSWORD
+        self.login("admin", password)
+        fields = {"current_password": password, "new_password": ROTATED_PASSWORD}
+        self.assertEqual(self.client.post("/initial-password", data=fields).status_code, 400)
+        fields["csrf_token"] = self.csrf("/initial-password")
+        self.assertEqual(self.client.post("/initial-password", data=fields, headers={
+            "Origin": "http://cross-origin.invalid",
+        }).status_code, 403)
+        self.assertIn("当前密码错误", self.change_password(old="incorrect").text)
+        self.assertEqual(self.change_password(old=password, new=LEGACY_PASSWORD).status_code, 200)
+        self.assertEqual(self.change_password(old=password, new=password).status_code, 200)
+        self.assertEqual(self.client.get("/api/summary").status_code, 403)
+        self.assertEqual(self.change_password(old=password).status_code, 302)
+        self.assertEqual(self.login("admin", ROTATED_PASSWORD).status_code, 302)
+
         csrf = re.search(r'name="wb-csrf" content="([^"]+)"', self.client.get("/").text)[1]
         body = {"file": "workbuddy2.json", "checkinOnly": True}
         self.assertEqual(self.client.post("/api/accounts/move", json=body).status_code, 400)
@@ -109,12 +329,21 @@ class PermissionsTests(unittest.TestCase):
             "X-CSRFToken": csrf,
         }).status_code, 200)
         self.controller.set_account_pool.assert_called_once_with("workbuddy2.json", checkin_only=True)
-        # 用同一数据目录重建应用实例（模拟重启）后：旧密码失效，新密码仍然有效。
-        self.client = self.build(password=None).test_client()
-        self.login("admin", "123456")
-        self.assertEqual(self.client.get("/api/summary").status_code, 401)
-        self.login("admin", "A7b2C9")
-        self.assertEqual(self.client.get("/api/summary").status_code, 200)
+
+    def test_pending_gate_blocks_other_accounts_from_rotating_or_using_app(self):
+        root = self.fresh()
+        app = self.client.application
+        with app.app_context():
+            sm = app.appbuilder.sm
+            sm.add_user("reader", "Test", "Reader", "reader@example.invalid",
+                        sm.find_role("WorkBuddy Read Only"), password="fixture-reader")
+        self.assertEqual(self.login("reader", "fixture-reader").status_code, 302)
+        self.assertEqual(self.client.get("/initial-password").status_code, 403)
+        self.assertEqual(self.client.get("/security/").status_code, 403)
+        self.assertEqual(self.client.get("/api/summary").status_code, 403)
+        self.assertEqual(self.client.get("/logout/").status_code, 302)
+        self.client = self.build(password=None, root=root).test_client()
+        self.assertEqual(self.client.get("/initial-password").location, "/login/")
 
     def test_read_only_rejects_mutations_and_applies_role_revocation(self):
         with self.app.app_context():
@@ -145,8 +374,7 @@ class PermissionsTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.controller.usage_refresh.assert_not_called()
         self.assertEqual(self.change_password("fixture-reader", "AnotherReader123").status_code, 302)
-        with self.assertRaisesRegex(RuntimeError, "修改初始密码"):
-            self.build(bind_ip="192.168.1.2")
+        self.assertEqual(self.login("reader", "AnotherReader123").status_code, 302)
         with self.app.app_context():
             sm = self.app.appbuilder.sm
             role = sm.find_role("WorkBuddy Read Only")
@@ -159,15 +387,39 @@ class PermissionsTests(unittest.TestCase):
             sm.update_user(reader)
         self.assertEqual(self.client.get("/api/summary").status_code, 401)
 
-    def test_weak_bootstrap_password_cannot_be_used_on_lan(self):
-        with self.assertRaisesRegex(RuntimeError, "先在本机修改初始密码"):
-            build_permissions_app(self.controller, self.root, bootstrap_password=None, bind_ip="192.168.1.2")
+    def test_fresh_non_loopback_requires_explicit_strong_bootstrap(self):
+        root = self.root / "lan"
+        for password in (None, LEGACY_PASSWORD, "short"):
+            with self.subTest(password_provided=password is not None):
+                with self.assertRaisesRegex(RuntimeError, "permissions-bootstrap"):
+                    self.build(password=password, bind_ip="192.168.1.2", root=root)
+        self.assertFalse((root / "permissions-bootstrap").exists())
 
-    def test_default_password_refused_on_fresh_lan_install(self):
-        work = tempfile.TemporaryDirectory()
-        self.addCleanup(work.cleanup)
+    def test_explicit_weak_password_is_refused_even_on_loopback(self):
         with self.assertRaisesRegex(RuntimeError, "permissions-bootstrap"):
-            build_permissions_app(self.controller, Path(work.name), bootstrap_password=None, bind_ip="192.168.1.2")
+            self.build(password=LEGACY_PASSWORD, root=self.root / "weak")
+
+    def test_private_operator_file_is_used_and_existing_database_ignores_it(self):
+        bootstrap = self.root / "permissions-bootstrap"
+        bootstrap.write_text(ROTATED_PASSWORD + "\n")
+        bootstrap.chmod(0o644)
+        self.client = self.build(password=None, bind_ip="192.168.1.2").test_client()
+        self.login("admin", ROTATED_PASSWORD)
+        self.assertEqual(self.client.get("/api/summary").status_code, 401)
+        self.assertEqual(self.login("admin", ADMIN_PASSWORD).status_code, 302)
+        self.assertEqual(self.client.get("/api/summary").status_code, 200)
+
+        root = self.root / "explicit"
+        root.mkdir()
+        bootstrap = root / "permissions-bootstrap"
+        bootstrap.write_text(ROTATED_PASSWORD + "\n")
+        bootstrap.chmod(0o644)
+        with self.assertRaisesRegex(RuntimeError, "permissions-bootstrap"):
+            self.build(password=None, bind_ip="192.168.1.2", root=root)
+        bootstrap.chmod(0o600)
+        self.client = self.build(password=None, bind_ip="192.168.1.2", root=root).test_client()
+        self.assertEqual(self.login("admin", ROTATED_PASSWORD).status_code, 302)
+        self.assertEqual(self.client.get("/api/summary").status_code, 200)
 
     def test_strong_bootstrap_password_allows_fresh_lan_install(self):
         work = tempfile.TemporaryDirectory()
@@ -191,7 +443,7 @@ class PermissionsTests(unittest.TestCase):
         self.controller.usage_snapshot.return_value = {"available": False, "hint": "missing"}
         self.assertEqual(self.client.get("/api/usage").status_code, 401)
         self.assertEqual(self.controller.usage_snapshot.call_count, 0)
-        self.login("admin", "123456")
+        self.login("admin", ADMIN_PASSWORD)
         response = self.client.get("/api/usage")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"available": False, "hint": "missing"})
@@ -209,7 +461,7 @@ class PermissionsTests(unittest.TestCase):
             response = self.client.get("/usage/dashboard")
             self.assertEqual(response.status_code, 302)
             self.assertIn("/login", response.headers["Location"])
-            self.login("admin", "123456")
+            self.login("admin", ADMIN_PASSWORD)
             page.write_text("<html><body>usage dashboard</body></html>", encoding="utf-8")
             response = self.client.get("/usage/dashboard")
             self.assertEqual(response.status_code, 200)
@@ -224,7 +476,7 @@ class PermissionsTests(unittest.TestCase):
             self.assertIn("刷新数据", missing.text)
 
     def test_media_status_reachable_for_admin_and_capability_exposed(self):
-        self.login("admin", "123456")
+        self.login("admin", ADMIN_PASSWORD)
         summary = self.client.get("/api/summary")
         self.assertEqual(summary.status_code, 200)
         self.assertTrue(summary.get_json()["permissions"]["media"])
@@ -243,7 +495,7 @@ class PermissionsTests(unittest.TestCase):
         # 面板脚本只在 401 时弹出密钥输入框；未登录代理必须避免这个状态码。
         self.assertEqual(self.client.get("/panel/api/overview").status_code, 403)
 
-        self.login("admin", "123456")
+        self.login("admin", ADMIN_PASSWORD)
         self.controller.media_proxy.return_value = (
             200, b'{"ok":true}', {"Content-Type": "application/json"},
         )
@@ -256,7 +508,7 @@ class PermissionsTests(unittest.TestCase):
             content_type="", body=b"",
         )
     def test_media_panel_proxy_rejects_cross_origin_writes(self):
-        self.login("admin", "123456")
+        self.login("admin", ADMIN_PASSWORD)
         self.controller.media_proxy.return_value = (
             200, b'{"ok":true}', {"Content-Type": "application/json"},
         )

@@ -8,6 +8,11 @@ services:
     image: "${WB_IMAGE:-workbuddy-hermes-stack:local}"
     container_name: "${WB_CONTAINER_NAME:-workbuddy-hermes}"
     restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "20m"
+        max-file: "3"
     environment:
       TZ: Asia/Shanghai
       # 调度策略：expireFirst = 同优先级可用账号按「积分周期到期最早」优先（快到期的先用掉）。
@@ -28,6 +33,7 @@ services:
       WB_NOTIFY_WEBHOOK: "${WB_NOTIFY_WEBHOOK:-}"
       WB_NOTIFY_KIND: "${WB_NOTIFY_KIND:-generic}"
       WB_NOTIFY_INTERVAL: "${WB_NOTIFY_INTERVAL:-900}"
+      WB_MEDIA_MCP_MAX_INFLIGHT: "${WB_MEDIA_MCP_MAX_INFLIGHT:-6}"
     ports:
       - "${BIND_IP:-127.0.0.1}:${HOST_WEB_PORT:-8080}:8080"
       - "${BIND_IP:-127.0.0.1}:${HOST_GW_PORT:-8317}:8317"
@@ -42,7 +48,8 @@ services:
         bind:
           create_host_path: false
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      # 容器健康必须反映网关 readiness；/healthz 仅表示 Web 进程存活。
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=5)"]
       interval: 30s
       timeout: 8s
       retries: 3
@@ -58,6 +65,11 @@ services:
     image: "${WB2API_IMAGE:-wb2api-panel:local}"
     container_name: "${WB2API_CONTAINER_NAME:-wb2api-panel}"
     restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "20m"
+        max-file: "3"
     ports:
       - "127.0.0.1:${HOST_WB2API_PORT:-7863}:7863"
     volumes:

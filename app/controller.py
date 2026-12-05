@@ -12,10 +12,10 @@ import os
 import re
 import secrets
 import shlex
+import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -28,6 +28,8 @@ from pathlib import Path
 from checkin import LABELS as CHECKIN_LABELS, atomic, candidates, day, lock, snapshot
 from manual_checkin import request_manual_checkin
 from provider_registry import ProviderRegistry
+from services.gateway import GatewayService, GatewaySettings
+from services.usage import UsageService
 
 BJ = timezone(timedelta(hours=8))
 ROOT = Path(os.environ.get("GW_ROOT", "/data/gateway"))
@@ -52,6 +54,135 @@ AUTO_DISABLED_FILE = "auto-checkin.disabled"
 ACCOUNT_AUTO_CHECKIN_SUFFIX = ".auto-checkin"
 FILE_RE = re.compile(r"^workbuddy[0-9]*\.json$")
 URL_RE = re.compile(r"https://copilot\.tencent\.com/login\?[^\s\u2580-\u25ff]+")
+# Legacy ceilings, deliberately not extended and not configurable: the MCP
+# ceiling is the worst-case blocking video call; the in-flight cap and
+# disconnect cancellation keep console threads free instead.
+MEDIA_MCP_TIMEOUT = 900.0
+CONSOLE_THREADS = 16
+CONSOLE_RESERVED_THREADS = 10
+MEDIA_MCP_MAX_INFLIGHT_DEFAULT = CONSOLE_THREADS - CONSOLE_RESERVED_THREADS
+MEDIA_MCP_POLL_SECONDS = 1.0
+_MCP_GATE: tuple[int, threading.BoundedSemaphore] | None = None
+_MCP_GATE_LOCK = threading.Lock()
+
+
+class MediaReadWatch:
+    """Interrupt blocking HTTP reads without restarting the HTTP parser."""
+
+    def __init__(self, sock, disconnected, timeout):
+        self.sock = sock
+        self.disconnected = disconnected
+        self.deadline = time.monotonic() + timeout
+        self.header_lock = threading.Lock()
+        self.headers_done = False
+        self.stopped = threading.Event()
+        self.cancelled = threading.Event()
+        self.timed_out = threading.Event()
+        self.thread = threading.Thread(target=self.watch, name="media-mcp-read", daemon=True)
+        self.thread.start()
+
+    def watch(self):
+        while not self.stopped.is_set():
+            if self.disconnected():
+                self.cancelled.set()
+            with self.header_lock:
+                if not self.headers_done and time.monotonic() >= self.deadline:
+                    self.timed_out.set()
+            if not (self.cancelled.is_set() or self.timed_out.is_set()):
+                self.stopped.wait(MEDIA_MCP_POLL_SECONDS)
+                continue
+            # HTTPResponse can own the socket after HTTPConnection detaches it.
+            # Shutdown interrupts its buffered read; only the owner closes it.
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            return
+
+    def finish_headers(self):
+        with self.header_lock:
+            if time.monotonic() >= self.deadline:
+                self.timed_out.set()
+            self.headers_done = True
+
+    def close(self):
+        self.stopped.set()
+        self.thread.join()
+
+
+class MediaResponseBody:
+    """Own the upstream response even when WSGI never starts iteration."""
+
+    def __init__(self, response, conn, gate, disconnected, watch):
+        self.response, self.conn, self.gate = response, conn, gate
+        self.disconnected = disconnected
+        self.watch = watch
+        self.closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.closed:
+            raise StopIteration
+        try:
+            if not (self.disconnected and self.disconnected()):
+                chunk = self.response.read1(65536)
+                if chunk and not (self.watch and self.watch.cancelled.is_set()):
+                    return chunk
+        except (OSError, http.client.HTTPException):
+            cancelled = self.watch and self.watch.cancelled.is_set()
+            self.close()
+            if cancelled:
+                raise StopIteration from None
+            raise
+        except BaseException:
+            self.close()
+            raise
+        self.close()
+        raise StopIteration
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        close_media_response(self.conn, self.response, self.gate, self.watch)
+
+
+def close_media_response(conn, response, gate, watch):
+    if watch:
+        watch.close()
+    try:
+        if response is not None:
+            response.close()
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        finally:
+            gate.release()
+
+
+def media_mcp_inflight_limit() -> int:
+    raw = os.environ.get("WB_MEDIA_MCP_MAX_INFLIGHT", "")
+    try:
+        limit = int(raw)
+    except ValueError:
+        return MEDIA_MCP_MAX_INFLIGHT_DEFAULT
+    if limit < 1:
+        return MEDIA_MCP_MAX_INFLIGHT_DEFAULT
+    return min(limit, MEDIA_MCP_MAX_INFLIGHT_DEFAULT)
+
+
+def media_mcp_gate() -> threading.BoundedSemaphore:
+    """One bounded gate per process; rebuilt only when the configured limit changes."""
+    global _MCP_GATE
+    limit = media_mcp_inflight_limit()
+    with _MCP_GATE_LOCK:
+        if _MCP_GATE is None or _MCP_GATE[0] != limit:
+            _MCP_GATE = (limit, threading.BoundedSemaphore(limit))
+        return _MCP_GATE[1]
+
 
 
 def checkin_only_marker(filename: str) -> Path:
@@ -133,98 +264,15 @@ def expiry_windows(accounts: list[dict], now: float | None = None) -> dict:
     return {**out, "earliestAt": earliest}
 
 
-class Gateway:
-    """Owns the single `serve` child process; a supervisor restarts it on crash."""
+class Gateway(GatewayService):
+    """Keep the no-argument constructor and resolve controller settings at use time."""
 
     def __init__(self) -> None:
-        self.proc: subprocess.Popen | None = None
-        self._log = None
-        self._lock = threading.Lock()
-        self._shutdown = False
-        self.version = "unknown"
-        try:
-            out = subprocess.run([str(BIN), "version"], cwd=ROOT, capture_output=True,
-                                 text=True, check=True, timeout=10).stdout.strip()
-            self.version = out.splitlines()[-1] if out else "unknown"
-        except Exception:
-            pass
-
-    def _close_log(self) -> None:
-        if self._log:
-            try:
-                self._log.close()
-            except OSError:
-                pass
-            self._log = None
-
-    def _spawn(self) -> None:
-        self._close_log()
-        (ROOT / "logs").mkdir(mode=0o700, exist_ok=True)
-        self._log = (ROOT / "logs" / "stdout.log").open("a", buffering=1)
-        env = {**os.environ, "WB_MANUAL_CHECKIN_SOCKET": str(WEB_DATA / "manual-checkin.sock"),
-               "WB_AUTO_CHECKIN_DISABLED_FILE": str(WEB_DATA / AUTO_DISABLED_FILE)}
-        preserve = WEB_DATA / ".preserve-checkin-once"
-        try:
-            preserve.unlink()
-        except FileNotFoundError:
-            pass
-        else:
-            env["WB_PRESERVE_CHECKIN_SCHEDULE"] = "1"
-        self.proc = subprocess.Popen(
-            [str(BIN), "serve", "-addr", "0.0.0.0", "-port", str(GW_PORT)],
-            cwd=ROOT, stdout=self._log, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, env=env,
+        super().__init__(
+            settings=lambda: GatewaySettings(BIN, ROOT, WEB_DATA, GW_PORT, AUTO_DISABLED_FILE),
+            environ=lambda: os.environ,
+            process_api=lambda: subprocess,
         )
-
-    def start(self) -> None:
-        with self._lock:
-            if self.proc is not None and self.proc.poll() is None:
-                return
-            self._spawn()
-
-    def supervise(self, poll_seconds: int = 5) -> None:
-        """Restart the gateway child if it dies; back off if restarts keep failing."""
-        delay = poll_seconds
-        while not self._shutdown:
-            time.sleep(delay)
-            if self._shutdown:
-                break
-            with self._lock:
-                if self._shutdown:
-                    return
-                if self.proc is None or self.proc.poll() is None:
-                    delay = poll_seconds
-                    continue
-                print(f"[boot] 网关进程意外退出（退出码 {self.proc.returncode}），正在重启", flush=True)
-                try:
-                    self._spawn()
-                except OSError as exc:
-                    self._close_log()
-                    print(f"[boot] 网关重启失败：{type(exc).__name__}: {exc}", flush=True)
-                # A successful Popen is not recovery; reset only after a live poll.
-                delay = min(delay * 2, max(poll_seconds, 30))
-
-    def stop(self, timeout: int = 20) -> None:
-        with self._lock:
-            self._shutdown = True
-            proc, self.proc = self.proc, None
-            if proc is None:
-                return
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=10)
-            self._close_log()
-
-    def alive(self) -> bool:
-        proc = self.proc
-        return proc is not None and proc.poll() is None
-
-    def shutdown(self) -> None:
-        self.stop()
 
 
 class LoginSession:
@@ -245,7 +293,6 @@ class Controller:
         self.sessions: dict[str, LoginSession] = {}
         self._sessions_lock = threading.RLock()
         self._login_lock = threading.Lock()
-        self._usage_lock = threading.Lock()  # 序列化「刷新数据」触发的容器内 ETL
         self._labels_lock = threading.Lock()
         self.labels_path = WEB_DATA / "labels.json"
         self._reserves_lock = threading.Lock()
@@ -255,13 +302,11 @@ class Controller:
         self._orders_lock = threading.Lock()
         self.orders_path = ROOT / "order.json"
         self.provider_registry = ProviderRegistry(WEB_DATA / "providers.json")
-        snapshot_override = os.environ.get("WB_USAGE_SNAPSHOT")
-        self.usage_path = Path(snapshot_override) if snapshot_override else WEB_DATA / "usage_console_snapshot.json"
-        # The host ETL can still update its legacy report, but never owns the console snapshot.
-        self._usage_read_paths = (self.usage_path,) if snapshot_override else (
-            self.usage_path, WEB_DATA / "usage_snapshot.json",
-        )
-        self.dashboard_path = WEB_DATA / "usage_dashboard.html"
+        self.usage = UsageService(ROOT, WEB_DATA, private_read)
+        # 兼容别名：拆分前这些状态直接挂在 Controller 上，保留原有访问面
+        self.usage_path = self.usage.snapshot_path
+        self.dashboard_path = self.usage.dashboard_path
+        self._usage_lock = self.usage._lock  # 序列化「刷新数据」触发的容器内 ETL
         self._catalog: list[dict] = []
         self._catalog_refresh_at = 0.0
         self._catalog_fetching = False
@@ -300,6 +345,21 @@ class Controller:
             return float(value)
         return None
 
+    @classmethod
+    def _reserve_rule(cls, floor, trigger=None) -> dict[str, float]:
+        floor_v = cls._reserve_num(floor)
+        if floor_v is None:
+            raise ValueError("最低保留值必须是非负数字")
+        if trigger is None:
+            trigger_v = floor_v
+        else:
+            trigger_v = cls._reserve_num(trigger)
+            if trigger_v is None:
+                raise ValueError("触发消耗值必须是非负数字")
+        if trigger_v < floor_v:
+            raise ValueError("触发消耗值不能低于最低保留值")
+        return {"floor": floor_v, "trigger": trigger_v}
+
     def reserves(self) -> dict[str, dict[str, float]]:
         """变频保留参数：文件名 → {"floor": 最低保留值, "trigger": 触发消耗值}。
 
@@ -332,52 +392,24 @@ class Controller:
     def set_reserve(self, filename: str, floor: float, trigger: float | None = None) -> None:
         if not FILE_RE.match(filename):
             raise ValueError("文件名无效")
-        floor_v = self._reserve_num(floor)
-        if floor_v is None:
-            raise ValueError("最低保留值必须是非负数字")
-        if trigger is None:
-            trigger_v = floor_v
-        else:
-            trigger_v = self._reserve_num(trigger)
-            if trigger_v is None:
-                raise ValueError("触发消耗值必须是非负数字")
-        if trigger_v < floor_v:
-            raise ValueError("触发消耗值不能低于最低保留值")
+        rule = self._reserve_rule(floor, trigger)
         with self._reserves_lock:
             data = self.reserves()
-            data[filename] = {"floor": floor_v, "trigger": trigger_v}
+            data[filename] = rule
             atomic(self.reserves_path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
 
-    def set_reserve_all(self, floor: float | None = None, trigger: float | None = None) -> int:
-        """批量配置：把变频保留参数一键应用到磁盘上全部账号凭据，返回覆盖的账号数。
-
-        floor/trigger 至少传一：只传其一时仅覆盖该参数，另一参数沿用各账号当前值。
-        保留线抬高时触发线自动跟随（与单行编辑语义一致）；只调触发线时若低于某账号
-        的保留线则整批拒绝。set_reserve 每次都校验参数，首个非法值会在写入前抛出，
-        天然保证无半写状态。
-        """
-        if floor is None and trigger is None:
-            raise ValueError("请至少提供触发消耗值或最低保留值之一")
+    def set_reserve_all(self, floor: float, trigger: float | None = None) -> int:
+        """在一次锁和一次文件替换中更新全部账号，写入失败不留下混合配置。"""
+        rule = self._reserve_rule(floor, trigger)
         files = sorted(p.name for p in ROOT.glob("workbuddy*.json")
                        if p.is_file() and FILE_RE.match(p.name)
                        and p.name != "workbuddy-status.json")
-        current = self.reserves() if (floor is None or trigger is None) else {}
-        for name in files:
-            if floor is not None and trigger is not None:
-                self.set_reserve(name, floor, trigger)
-                continue
-            rule = current.get(name) or {}
-            f = rule.get("floor", self.DEFAULT_RESERVE)
-            t = rule.get("trigger", f)
-            if floor is not None:
-                f = floor
-                if t < f:
-                    t = f
-            elif trigger is not None:
-                t = trigger
-                if t < f:
-                    raise ValueError(f"{name} 的触发消耗值不能低于最低保留值")
-            self.set_reserve(name, f, t)
+        if not files:
+            return 0
+        with self._reserves_lock:
+            data = self.reserves()
+            data.update({name: dict(rule) for name in files})
+            atomic(self.reserves_path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
         return len(files)
 
     # ---------- pinned accounts (gateway hot-reloads ROOT/pins.json) ----------
@@ -527,10 +559,13 @@ class Controller:
             conn.close()
 
     def media_mcp(self, *, method: str, body: bytes, content_type: str,
-                  forward_headers: dict):
+                  forward_headers: dict, disconnected=None):
         """把 wb2api 的 MCP 端点透传到统一入口：Authorization 优先透传调用方凭据
         （上游 wb2api 自行校验），缺省时才注入服务端密钥；会话与协议版本头双向保留。
-        MCP 长调用（生视频阻塞分钟级）远超面板代理的 30 秒，因此超时放宽到 900 秒。"""
+        MCP 长调用（生视频阻塞分钟级）远超面板代理的 30 秒，因此沿用 900 秒上限，
+        但不再整段读取：响应按块转发；客户端在上游应答前断开时立刻释放线程并
+        关闭上游连接；同一时刻在途的 MCP 调用受 WB_MEDIA_MCP_MAX_INFLIGHT 限制，
+        超限直接返回 429（可重试），保证控制台状态查询始终有线程可用。"""
         host = os.environ.get("WB2API_CONTAINER_NAME", "wb2api-panel")
         request_headers = {name: value for name, value in forward_headers.items() if value}
         if not request_headers.get("Authorization"):
@@ -538,16 +573,40 @@ class Controller:
             request_headers["Authorization"] = "Bearer " + json.loads(private_read(config))["api_key"]
         if content_type:
             request_headers["Content-Type"] = content_type
-        conn = http.client.HTTPConnection(host, 7863, timeout=900)
+        gate = media_mcp_gate()
+        if not gate.acquire(blocking=False):
+            payload = json.dumps({"error": "媒体网关繁忙，请稍后重试", "retryable": True,
+                                  "inflightLimit": media_mcp_inflight_limit()}, ensure_ascii=False)
+            return 429, payload.encode(), {"Content-Type": "application/json; charset=utf-8",
+                                           "Retry-After": "5"}
+        conn = watch = response = stream = None
         try:
+            conn = http.client.HTTPConnection(host, 7863, timeout=MEDIA_MCP_TIMEOUT)
             conn.request(method, "/mcp", body=body, headers=request_headers)
-            response = conn.getresponse()
-            payload = response.read()
+            sock = getattr(conn, "sock", None)
+            if disconnected is not None and isinstance(sock, socket.socket):
+                watch = MediaReadWatch(sock, disconnected, MEDIA_MCP_TIMEOUT)
+            try:
+                response = conn.getresponse()
+            except (OSError, http.client.HTTPException) as exc:
+                if watch and watch.cancelled.is_set():
+                    return 499, b"", {}
+                if watch and watch.timed_out.is_set():
+                    raise TimeoutError("upstream header timeout") from exc
+                raise
+            if watch:
+                watch.finish_headers()
+                if watch.cancelled.is_set():
+                    return 499, b"", {}
+                if watch.timed_out.is_set():
+                    raise TimeoutError("upstream header timeout")
             headers = {name: value for name, value in response.getheaders()
                        if name.lower() in {"content-type", "mcp-session-id"}}
-            return response.status, payload, headers
+            stream = MediaResponseBody(response, conn, gate, disconnected, watch)
+            return response.status, stream, headers
         finally:
-            conn.close()
+            if stream is None:
+                close_media_response(conn, response, gate, watch)
 
     def status(self) -> dict:
         doc = self._status_doc()
@@ -568,25 +627,6 @@ class Controller:
                 by_file[name] = a
         disk_files = sorted(p.name for p in ROOT.glob("workbuddy*.json") if p.is_file() and FILE_RE.match(p.name))
         all_files = sorted(set(by_file) | set(disk_files))
-        # 评论：同一微信重复登录会生成多个相同 uid 的凭据文件，列表只保留唯一值。
-        # 保留优先级：带手动配置（置顶/顺序/标签/保留参数）的 > 非代签到的 > 编号小的；
-        # 被隐藏的凭据文件原样留在磁盘，可随时恢复。
-        uid_groups: dict[str, list[str]] = {}
-        for name in all_files:
-            uid = (by_file.get(name) or {}).get("uid")
-            if uid:
-                uid_groups.setdefault(uid, []).append(name)
-        hidden: set[str] = set()
-        for names in uid_groups.values():
-            if len(names) < 2:
-                continue
-            def keeper_score(n: str) -> tuple:
-                overridden = n in pins or n in orders or n in labels or n in reserves
-                m = re.match(r"workbuddy(\d+)\.json$", n)
-                return (not overridden, is_checkin_only(n), int(m.group(1)) if m else 10**9)
-            keep = min(names, key=keeper_score)
-            hidden.update(n for n in names if n != keep)
-        all_files = [n for n in all_files if n not in hidden]
         accounts = []
         for i, name in enumerate(all_files, 1):
             a = by_file.get(name)
@@ -612,14 +652,7 @@ class Controller:
             except (KeyError, TypeError, ValueError, OSError, OverflowError):
                 g_day = None
             growth = g if snapshot_fresh and g_day is not None and g_day.isoformat() == today else None
-            # 在线状态（网关周期探测结论 online/offline/unknown）：同样仅接受 fresh 快照，
-            # 网关停更时不透传，避免拿几分钟前的旧结论误报在线。
-            lv = (a or {}).get("liveness") or {}
-            liveness = lv if snapshot_fresh and lv.get("state") in ("online", "offline", "unknown") else None
             expire_at = _epoch(a.get("quotaExpireAt")) if a else None
-            # 评论：登录凭据（refresh token）到期日——网关续期保活每日 22:00 自动刷新全部账号
-            # 并顺延到期时间；只有保活失效（账号离线/未扫码）才会逼近到期，面板据此提示补扫码。
-            cred_expire_at = _epoch(a.get("refreshExpiresAt")) if a else None
             # 变频保留参数：无自定义时默认 floor=trigger=100（无滞回，等同旧版静态保留线）
             rule = reserves.get(name) or {"floor": self.DEFAULT_RESERVE, "trigger": self.DEFAULT_RESERVE}
             accounts.append({
@@ -629,9 +662,7 @@ class Controller:
                 "pinRank": pins.get(name, 0),
                 "seq": orders.get(name, 0),
                 "label": labels.get(name) or f"账号 {i} · {name}",
-                # 评论3：透传微信昵称与保护线状态（昵称来自签到接口自动写入 status.json；
                 # reserveBlocked 由网关变频滞回逻辑计算：跌破最低保留值暂扣，补回到触发消耗值恢复）
-                "nickname": a.get("nickname") if a else None,
                 "reserveBlocked": bool(a.get("reserveBlocked")) if a else False,
                 "loaded": a is not None,
                 "edition": a.get("edition") if a else None,
@@ -650,21 +681,14 @@ class Controller:
                 } if a else None,
                 "expireAt": expire_at,
                 "expireIn": _expire_in(expire_at),
-                "credentialExpireAt": cred_expire_at,
                 "checkin": checkin,
                 "growth": growth,
-                "liveness": liveness,
                 "eligible": not checkin_only and eligible,
                 "manualEligible": bool(not checkin_only and manual_available and current and c.get("manualReady") is True),
             })
         with self._sessions_lock:
             self._prune_sessions()
             sessions = [self._session_view(s, include_output=False) for s in self.sessions.values()]
-        # 评论：登录凭据到期统计——7 天内到期（含已到期）的账号数与最早到期时间，
-        # 与积分到期预警（expiry_windows）并列展示。
-        now = time.time()
-        cred_soon = sorted(v for v in (acct.get("credentialExpireAt") for acct in accounts)
-                           if v and v <= now + 7 * 86400)
         return {
             "now": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S CST"),
             "version": self.gateway.version,
@@ -672,7 +696,6 @@ class Controller:
             "updatedAt": doc.get("updatedAt"),
             "accounts": accounts,
             "expiry": expiry_windows(accounts),
-            "credExpiry": {"count": len(cred_soon), "earliestAt": cred_soon[0] if cred_soon else None},
             "autoCheckinEnabled": auto_default,
             "sessions": sessions,
             "hermes": self.hermes(),
@@ -682,89 +705,13 @@ class Controller:
         }
 
     # ---------- usage dashboard ----------
-    @staticmethod
-    def _usage_payload(path: Path) -> dict:
-        data = json.loads(private_read(path))
-        if not isinstance(data, dict) or not isinstance(data.get("kpi"), dict) or not isinstance(data.get("days"), list):
-            raise ValueError("用量快照格式不正确")
-        if type(data["kpi"].get("requests", 0)) is not int:
-            raise ValueError("用量快照缺少有效的请求数")
-        return data
-
     def usage_snapshot(self) -> dict:
         """Read the last successful snapshot without triggering imports."""
-        for path in self._usage_read_paths:
-            try:
-                return {"available": True, "payload": self._usage_payload(path)}
-            except FileNotFoundError:
-                continue
-            except (OSError, ValueError):
-                return {"available": False, "hint": "暂时无法读取用量数据。请联系管理员重新刷新。"}
-        return {"available": False, "hint": "尚未生成用量数据。管理员可点击「刷新数据」，统计已记录的网关请求。"}
-
-    @staticmethod
-    def _usage_keeps_history(previous: dict, current: dict) -> bool:
-        # A matching total can hide a lost day or an entire data source.
-        def reduced(before, after):
-            return type(before) is int and before > 0 and (type(after) is not int or after < before)
-
-        for key in ("requests", "codex_requests", "gateway_requests"):
-            if reduced(previous["kpi"].get(key), current["kpi"].get(key)):
-                return False
-        per_day = {day["day"]: day.get("req") for day in current["days"]}
-        return not any(reduced(day.get("req"), per_day.get(day.get("day"))) for day in previous["days"]
-                       if isinstance(day, dict))
+        return self.usage.snapshot()
 
     def usage_refresh(self) -> dict:
         """Increment the local ledger, then publish a validated snapshot atomically."""
-        if not self._usage_lock.acquire(blocking=False):
-            return {"ok": False, "error": "已有一次刷新正在进行，请稍候再试。"}
-        try:
-            default_etl = Path(__file__).resolve().parents[1] / "scripts/usage_etl/etl_behavior_ledger.py"
-            etl = Path(os.environ.get("WB_ETL_SCRIPT", default_etl))
-            ledger = Path(os.environ.get("WB_LEDGER_DB", WEB_DATA / "usage_ledger.db"))
-            cc_export = WEB_DATA / "cc-switch-export.db"
-            previous = self.usage_snapshot().get("payload")
-            if previous and previous["kpi"].get("requests", 0) and not ledger.is_file():
-                return {"ok": False, "error": "已保留旧用量历史。请先按部署文档迁移原账本，再刷新。"}
-            with tempfile.TemporaryDirectory(prefix=".usage-", dir=self.usage_path.parent) as work:
-                candidate = Path(work) / self.usage_path.name
-                # 看板 HTML 与快照同批生成：先落临时目录，校验通过后一起替换发布，
-                # 校验失败（如历史守卫拦截）时不会留下与快照不一致的半新看板。
-                candidate_html = Path(work) / "usage_dashboard.html"
-                env = {**os.environ,
-                       "BEHAVIOR_LEDGER_DB": str(ledger),
-                       "CC_SWITCH_DB": os.environ.get("CC_SWITCH_DB", str(cc_export) if cc_export.is_file() else ""),
-                       "GW_STATS": os.environ.get("GW_STATS", str(ROOT / "stats.json")),
-                       "WB_USAGE_SNAPSHOT": str(candidate),
-                       "WB_USAGE_HTML": str(candidate_html)}
-                proc = subprocess.run(
-                    [sys.executable, str(etl)], env=env, capture_output=True, text=True, timeout=300,
-                )
-                if proc.returncode != 0:
-                    raise ValueError(proc.stderr.strip()[-1000:] or f"ETL 退出码 {proc.returncode}")
-                summary = json.loads(proc.stdout)
-                if not isinstance(summary, dict) or summary.get("snapshot_error") or summary.get("gateway_error"):
-                    raise ValueError("ETL 未成功生成完整快照")
-                payload = self._usage_payload(candidate)
-                count = payload["kpi"].get("requests")
-                if count is None or count != summary.get("total_requests"):
-                    raise ValueError("用量快照与刷新结果不一致")
-                if previous and not self._usage_keeps_history(previous, payload):
-                    return {"ok": False, "error": "新账本缺少已有历史，已保留上次数据。请检查迁移的账本。"}
-                os.replace(candidate, self.usage_path)
-                if candidate_html.is_file():
-                    os.replace(candidate_html, self.dashboard_path)
-                summary["snapshot_path"] = str(self.usage_path)
-                summary["dashboard_path"] = str(self.dashboard_path)  # ETL 只知临时路径，这里报最终位置
-                return {"ok": True, "summary": summary, "snapshot": {"available": True, "payload": payload}}
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "error": "用量刷新超时，请稍后重试。"}
-        except (OSError, ValueError) as exc:
-            print(f"[usage] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-            return {"ok": False, "error": "用量刷新失败。请检查网关统计、可选数据源和数据目录权限。"}
-        finally:
-            self._usage_lock.release()
+        return self.usage.refresh()
 
     # ---------- accounts ----------
     def next_filename(self) -> str:
@@ -782,7 +729,7 @@ class Controller:
         for sid in [sid for sid, s in self.sessions.items() if s.finished_at is not None and s.finished_at < cutoff]:
             del self.sessions[sid]
 
-    def add_account(self, *, checkin_only: bool = False, file: str | None = None) -> dict:
+    def add_account(self, *, checkin_only: bool = False) -> dict:
         if not self._login_lock.acquire(blocking=False):
             raise ValueError("已有登录会话在进行，请等待完成或取消后再试")
         try:
@@ -790,17 +737,7 @@ class Controller:
                 self._prune_sessions()
                 if any(s.finished_at is None for s in self.sessions.values()):
                     raise ValueError("已有登录会话在进行，请等待完成或取消后再试")
-            if file is not None:
-                # 离线账号「继续扫码」：复用 login -auth 的按文件写凭据能力，重新登录到既有凭据。
-                if not FILE_RE.match(file):
-                    raise ValueError("账号文件名无效")
-                if not (ROOT / file).is_file():
-                    raise ValueError("账号凭据文件不存在，无法继续扫码")
-                if is_checkin_only(file) != checkin_only:
-                    raise ValueError("账号池类型不匹配，请刷新页面后重试")
-                filename = file
-            else:
-                filename = self.next_filename()
+            filename = self.next_filename()
             sid = secrets.token_hex(6)
             if checkin_only:
                 atomic(checkin_only_marker(filename), b"checkin-only\n")

@@ -113,7 +113,7 @@ index 10a2401..b4f86fe 100644
 +		as.CreditBatches = acc.CreditBatches.current(now)
 +		as.QuotaExpireAt = unixOrZero(earliestQuotaEnd(as.CreditBatches, now))
  		as.Reserve = reserveFor(filepath.Base(acc.Path))
- 		as.ReserveBlocked = acc.QuotaKnown && !acc.QuotaUnlimited && as.Reserve > 0 && acc.QuotaRemaining < as.Reserve
+ 		as.ReserveBlocked = reserveBlocked(acc)
  		as.PinRank = pinRankFor(filepath.Base(acc.Path))
 diff --git a/plans.go b/plans.go
 index cc9e70f..717ac3a 100644

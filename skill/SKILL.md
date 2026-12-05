@@ -59,7 +59,7 @@ python3 skill/scripts/deploy_workbuddy_ccswitch.py verify --dir ./WorkbuddyCCswi
 
 检查容器 healthy、网页对未认证请求返回 401。通过后：
 
-1. 浏览器打开 `http://127.0.0.1:<HOST_WEB_PORT>/`（局域网模式改为配置的 `BIND_IP`），初始账号 `admin`，初始密码 `123456`（仅限 `BIND_IP=127.0.0.1`；局域网部署先修改密码或预置 `0600` 的 `data/web/permissions-bootstrap`），登录后尽快改密。
+1. 浏览器打开 `http://127.0.0.1:<HOST_WEB_PORT>/`。未预置密码的全新实例以账号 `admin` 和 `data/web/permissions-bootstrap` 第一行的随机密码登录，先完成必改密流程。启用局域网绑定前先完成改密，或在全新实例首次启动前向该 `0600` 文件预置至少 12 个字符的强密码。
 2. 从「媒体管理」打开 `/panel/`：沿用主控制台会话，不输入媒体面板密钥；未登录或无 `media` 权限时不能读取面板 API。
 3. 「添加微信账号」→ 目标微信号本人扫码 → 凭据写入独立 JSON，网关热加载自动入池。
 4. 自动签到默认开启：北京时间 08:00–09:30 随机发起，失败 09:30–10:00 重试；网页可一键签到、按账号签到、开关自动签到。

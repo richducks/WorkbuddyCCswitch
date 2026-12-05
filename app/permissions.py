@@ -1,41 +1,44 @@
 """Flask-AppBuilder login, account administration and WorkBuddy authorization."""
 from __future__ import annotations
 
+import hmac
+import logging
+import os
 import secrets
+import stat
+import time
+from ipaddress import IPv4Address
 from pathlib import Path
 
-from flask import Flask, Response, abort, jsonify, redirect, render_template_string, request, session, url_for
+from flask import Flask, Response, abort, g, jsonify, redirect, render_template_string, request, session, url_for
 from flask_appbuilder import AppBuilder, IndexView, expose
 from flask_appbuilder.const import AUTH_DB
 from flask_appbuilder.models.sqla.base import SQLA
 from flask_appbuilder.security.sqla.manager import SecurityManager
 from flask_appbuilder.security.views import UserDBModelView as FABUserDBModelView
-from flask_login import current_user
+from flask_login import current_user, logout_user, user_logged_in
 from flask_wtf import CSRFProtect
 from flask_wtf.csrf import generate_csrf
 from sqlalchemy import text
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from checkin import atomic
 from console_routes import dispatch_console_api
+from health import HealthProber, register_health_routes
 from controller import Controller, WEB_DATA, private_read, private_write
 
 STATIC = Path(__file__).resolve().parent / "static"
 VIEW = "WorkBuddy"
 READ_ONLY = "WorkBuddy Read Only"
-# 开箱即用的默认初始密码：仅限本机绑定（127.0.0.1）使用，局域网绑定会被启动检查拒绝。
-DEFAULT_INITIAL_PASSWORD = "123456"
-# 默认密码未修改时注入控制台顶部的提示条（可关闭，按浏览器会话记忆）。
-INITIAL_PASSWORD_BANNER = (
-    '<div id="wb-initial-banner" role="status" style="background:#b45309;color:#fff;'
-    'padding:8px 16px;font:13px/1.6 system-ui,sans-serif;display:flex;gap:12px;align-items:center;">'
-    '<span>当前使用默认密码 123456，<a href="/initial-password" style="color:#fff;'
-    'text-decoration:underline;">请尽快修改</a>；未修改前无法绑定局域网地址。</span>'
-    '<button type="button" aria-label="关闭提示" onclick="sessionStorage.setItem(\'wbInitialBanner\',\'1\');'
-    'this.parentElement.remove()" style="margin-left:auto;background:none;border:none;color:#fff;'
-    'cursor:pointer;font-size:16px;padding:0 4px;">×</button></div>'
-    '<script>try{if(sessionStorage.getItem("wbInitialBanner"))'
-    '{document.getElementById("wb-initial-banner").remove();}}catch(e){}</script>'
-)
+LEGACY_INITIAL_PASSWORD = "123456"
+BOOTSTRAP_FILE = "permissions-bootstrap"
+GENERATED_BOOTSTRAP_MARKER = "# WorkBuddy generated bootstrap"
+BOOTSTRAP_FILE_ERROR = "请在私有数据目录 data/web/permissions-bootstrap 配置 12 至 256 个字符的初始密码（文件权限 0600）"
+BOOTSTRAP_PENDING = {"generated", "legacy"}
+BOOTSTRAP_PUBLIC_ENDPOINTS = {"appbuilder.static", "livez", "healthz", "readyz", "provider_script", "usage_script", "vue_runtime_script"}
+SESSION_MAX_SECONDS = 8 * 3600
+SECURITY_AUDIT = logging.getLogger("workbuddy.security.audit")
+SECURITY_AUDIT.setLevel(logging.INFO)
 PERMISSIONS = {
     ("GET", "summary"): "status",
     ("GET", "media/status"): "media",
@@ -54,6 +57,7 @@ PERMISSIONS = {
     ("POST", "session/cancel"): "accounts",
     ("POST", "labels"): "accounts",
     ("POST", "reserve"): "accounts",
+    ("POST", "reserve/all"): "accounts",
     ("POST", "pins"): "accounts",
     ("POST", "order"): "accounts",
     ("POST", "checkin/manual"): "checkin",
@@ -70,8 +74,29 @@ class UserDBModelView(FABUserDBModelView):
     }
 
 
+def _exclude_fab_identity_messages(record: logging.LogRecord) -> bool:
+    # Keep other FAB diagnostics, but not submitted or stored user identifiers.
+    return record.msg not in {"Login Failed for user: %s", "Updated user %s"}
+
+
+for _name in ("flask_appbuilder.security.manager", "flask_appbuilder.security.sqla.manager"):
+    logging.getLogger(_name).addFilter(_exclude_fab_identity_messages)
+
+
 class ConsoleSecurityManager(SecurityManager):
     userdbmodelview = UserDBModelView
+
+    def auth_user_db(self, username, password):
+        user = super().auth_user_db(username, password)
+        SECURITY_AUDIT.info("login_success" if user is not None else "login_failure")
+        return user
+
+    def reset_password(self, userid, password):
+        user = self.get_user_by_id(userid)
+        before = user.password
+        super().reset_password(userid, password)
+        if user.password != before:
+            SECURITY_AUDIT.info("password_rotated")
 
 
 class SecurityIndex(IndexView):
@@ -93,11 +118,55 @@ def _signing_key(path: Path) -> str:
         return key
 
 
-def _initialize(appbuilder: AppBuilder, db: SQLA, password: str | None, bind_ip: str) -> None:
+def _read_bootstrap(path: Path) -> tuple[str, bool]:
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding="utf-8") as handle:
+            mode = os.fstat(handle.fileno()).st_mode
+            if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
+                raise RuntimeError(BOOTSTRAP_FILE_ERROR)
+            lines = handle.read(1024).splitlines()
+            generated = len(lines) == 2 and lines[1] == GENERATED_BOOTSTRAP_MARKER
+            if len(lines) != 1 and not generated:
+                raise RuntimeError(BOOTSTRAP_FILE_ERROR)
+            return lines[0].strip(), generated
+    except FileNotFoundError:
+        raise
+    except (OSError, UnicodeError):
+        raise RuntimeError(BOOTSTRAP_FILE_ERROR) from None
+
+
+def _fresh_bootstrap(path: Path, explicit: str | None, loopback: bool) -> tuple[str, str]:
+    try:
+        password, generated = _read_bootstrap(path)
+    except FileNotFoundError:
+        if explicit is None and loopback:
+            password = secrets.token_urlsafe(32)
+            # Publish a complete file before seeding SQLite, so an interrupted seed can reuse it.
+            atomic(path, f"{password}\n{GENERATED_BOOTSTRAP_MARKER}\n".encode("ascii"))
+            return password, "generated"
+        password, generated = (explicit or "").strip(), False
+    if not 12 <= len(password) <= 256 or generated and not loopback:
+        raise RuntimeError(BOOTSTRAP_FILE_ERROR)
+    return password, "generated" if generated else "ready"
+
+
+def _remove_generated_bootstrap(path: Path, previous_password: str) -> None:
+    try:
+        if _read_bootstrap(path) == (previous_password, True):
+            path.unlink()
+    except (OSError, RuntimeError):
+        # The database change has committed and the file no longer grants access.
+        pass
+
+
+def _bootstrap_state(db_session):
+    return db_session.execute(text("SELECT user_id, phase FROM wb_initial_admin")).one_or_none()
+
+
+def _initialize(appbuilder: AppBuilder, db: SQLA, password: str | None, bootstrap_path: Path,
+                loopback: bool) -> None:
     sm = appbuilder.sm
     session = db.session
-    session.execute(text("CREATE TABLE IF NOT EXISTS wb_initial_admin (user_id INTEGER PRIMARY KEY)"))
-    session.commit()
     admin_role = sm.find_role("Admin")
     for action in sorted(set(PERMISSIONS.values())):
         permission = sm.add_permission_view_menu("can_" + action, VIEW)
@@ -105,38 +174,52 @@ def _initialize(appbuilder: AppBuilder, db: SQLA, password: str | None, bind_ip:
     if sm.find_role(READ_ONLY) is None:
         role = sm.add_role(READ_ONLY)
         sm.add_permission_role(role, sm.find_permission_view_menu("can_status", VIEW))
+    session.commit()
 
-    pending_id = session.execute(text("SELECT user_id FROM wb_initial_admin LIMIT 1")).scalar()
-    if pending_id == 0:
-        return
-    admin = sm.get_user_by_id(pending_id) if pending_id is not None else sm.find_user(username="admin")
-    if admin is None and pending_id is None:
-        # 未提供 bootstrap 密码时回退到默认密码，让本机部署开箱可用；
-        # 局域网部署仍要求在 data/web/permissions-bootstrap 写入至少 12 个字符。
-        password = (password or "").strip() or DEFAULT_INITIAL_PASSWORD
-        if bind_ip != "127.0.0.1" and len(password) < 12:
-            raise RuntimeError(
-                "请在私有数据目录 data/web/permissions-bootstrap 配置至少 12 个字符的初始密码"
-                "（本机部署默认使用 admin/123456，无需配置）"
-            )
+    # Serialize file creation and database seeding across initialization attempts.
+    session.execute(text("BEGIN IMMEDIATE"))
+    session.execute(text("CREATE TABLE IF NOT EXISTS wb_initial_admin "
+                         "(user_id INTEGER PRIMARY KEY, phase TEXT NOT NULL)"))
+    columns = session.execute(text("PRAGMA table_info(wb_initial_admin)"))
+    if "phase" not in {column.name for column in columns}:
+        session.execute(text("ALTER TABLE wb_initial_admin ADD COLUMN phase TEXT NOT NULL DEFAULT 'legacy'"))
+    previous = _bootstrap_state(session)
+    phase = previous.phase if previous else "ready"
+    admin = sm.get_user_by_id(previous.user_id) if previous and previous.user_id else sm.find_user(username="admin")
+    if previous and previous.user_id and admin is None and phase in BOOTSTRAP_PENDING:
+        raise RuntimeError("找不到待修改初始密码的管理员")
+    # A renamed administrator (or a deliberately removed one) is not a fresh install.
+    if admin is None and previous is None and not session.query(sm.user_model.id).first():
+        password, phase = _fresh_bootstrap(bootstrap_path, password, loopback)
         admin = sm.user_model(username="admin", first_name="WorkBuddy", last_name="Admin",
                               email="admin@example.invalid", active=True, roles=[admin_role],
                               password=generate_password_hash(password))
         session.add(admin)
         session.flush()
-    is_default = admin is not None and check_password_hash(admin.password, DEFAULT_INITIAL_PASSWORD)
-    if is_default and bind_ip != "127.0.0.1":
+    elif admin is not None and phase != "generated":
+        if check_password_hash(admin.password, LEGACY_INITIAL_PASSWORD):
+            phase = "legacy"
+        elif phase == "legacy":
+            phase = "ready"
+    elif previous and not previous.user_id:
+        phase = "ready"
+
+    if phase in BOOTSTRAP_PENDING and not loopback:
         raise RuntimeError("请先在本机修改初始密码，再启用局域网访问")
-    if pending_id is None:
-        session.execute(text("INSERT INTO wb_initial_admin (user_id) VALUES (:id)"),
-                        {"id": admin.id if is_default else 0})
-    elif not is_default:
-        session.execute(text("UPDATE wb_initial_admin SET user_id = 0 WHERE user_id = :id"), {"id": pending_id})
+    state = (admin.id if admin is not None and phase != "ready" else 0, phase)
+    if previous is None:
+        session.execute(text("INSERT INTO wb_initial_admin (user_id, phase) VALUES (:id, :phase)"),
+                        {"id": state[0], "phase": phase})
+    elif previous != state:
+        session.execute(text("UPDATE wb_initial_admin SET user_id = :id, phase = :phase"),
+                        {"id": state[0], "phase": phase})
     session.commit()
 
 
 def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_password: str | None, bind_ip: str) -> Flask:
     app = Flask(__name__, static_folder=None)
+    loopback = IPv4Address(bind_ip).is_loopback
+    bootstrap_path = web_data / BOOTSTRAP_FILE
     app.config.update(
         SECRET_KEY=_signing_key(web_data / "permissions.secret"),
         SQLALCHEMY_DATABASE_URI="sqlite:///" + str(web_data / "permissions.sqlite3"),
@@ -164,10 +247,57 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
             session["locale"] = "zh"
 
     db = SQLA(app)
+
+    def password_revision(user):
+        return hmac.digest(app.secret_key.encode(), user.password.encode(), "sha256").hex()
+
+    def clear_browser_login():
+        session.clear()
+        # Flask-Login must be allowed to add a remember-cookie deletion marker.
+        logout_user()
+
+    @app.before_request
+    def enforce_bootstrap():
+        if request.endpoint in BOOTSTRAP_PUBLIC_ENDPOINTS:
+            return
+        if current_user.is_authenticated:
+            issued = session.get("wb_login_at")
+            revision = session.get("wb_password_revision")
+            if (not isinstance(issued, int) or not 0 <= int(time.time()) - issued < SESSION_MAX_SECONDS
+                    or not isinstance(revision, str) or not hmac.compare_digest(revision, password_revision(current_user))):
+                clear_browser_login()
+                if request.path.startswith("/api/"):
+                    return jsonify(error="请先登录"), 401
+        state = g.bootstrap_state = _bootstrap_state(db.session)
+        if state.phase not in BOOTSTRAP_PENDING:
+            return
+        if request.endpoint in {"AuthDBView.login", "login_alias"}:
+            return
+        authenticated = current_user.is_authenticated and current_user.is_active
+        if authenticated and request.endpoint == "AuthDBView.logout":
+            return
+        if request.endpoint == "initial_password" and authenticated and current_user.id == state.user_id:
+            return
+        if request.path.startswith("/api/") and not authenticated:
+            return jsonify(error="请先登录"), 401
+        if request.path.startswith(("/api/", "/panel/api/")) or request.endpoint == "media_mcp":
+            return jsonify(error="请先修改初始密码"), 403
+        if request.method in {"GET", "HEAD"}:
+            if not authenticated:
+                return redirect(url_for("AuthDBView.login"))
+            if current_user.id == state.user_id:
+                return redirect(url_for("initial_password"))
+        abort(403)
+
+    @user_logged_in.connect_via(app)
+    def record_browser_login(_app, user):
+        session["wb_login_at"] = int(time.time())
+        session["wb_password_revision"] = password_revision(user)
+
     csrf = CSRFProtect(app)
     with app.app_context():
         builder = AppBuilder(app, db.session, indexview=SecurityIndex, security_manager_class=ConsoleSecurityManager)
-        _initialize(builder, db, bootstrap_password, bind_ip)
+        _initialize(builder, db, bootstrap_password, bootstrap_path, loopback)
         builder.add_link("返回控制台", href="/")
 
     def allowed(action: str) -> bool:
@@ -176,32 +306,39 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
             and builder.sm.has_access("can_" + action, VIEW)
         )
 
-    def initial_password_pending() -> bool:
-        """默认密码尚未修改的标记：控制台提示条与 /api/summary 能力位都依赖它。"""
-        if not current_user.is_authenticated or not current_user.is_active:
-            return False
-        return bool(db.session.execute(text(
-            "SELECT 1 FROM wb_initial_admin WHERE user_id = :id"
-        ), {"id": current_user.id}).scalar())
-
     @app.route("/initial-password", methods=["GET", "POST"])
     def initial_password():
         if not current_user.is_authenticated or not current_user.is_active:
             return redirect(url_for("AuthDBView.login"))
+        phase = g.bootstrap_state.phase
+        pending = phase in BOOTSTRAP_PENDING
+        minimum = 12 if pending else 6
         message = ""
         if request.method == "POST":
+            origin = request.headers.get("Origin")
+            if origin and origin != request.host_url.rstrip("/"):
+                abort(403)
             old = request.form.get("current_password", "")
             new = request.form.get("new_password", "")
             if len(old) > 256 or not check_password_hash(current_user.password, old):
                 message = "当前密码错误"
-            elif not 6 <= len(new) <= 256 or new in (old, DEFAULT_INITIAL_PASSWORD):
-                message = "请设置 6 至 256 字符的新密码，且不能与当前或默认密码相同"
+            elif not minimum <= len(new) <= 256 or new in (old, LEGACY_INITIAL_PASSWORD):
+                message = f"请设置 {minimum} 至 256 字符的新密码，且不能与当前或历史默认密码相同"
             else:
+                if pending:
+                    result = db.session.execute(text(
+                        "UPDATE wb_initial_admin SET phase = 'rotated' WHERE user_id = :id AND phase = :phase"
+                    ), {"id": current_user.id, "phase": phase})
+                    if result.rowcount != 1:
+                        db.session.rollback()
+                        abort(409)
                 current_user.password = generate_password_hash(new)
-                db.session.execute(text("UPDATE wb_initial_admin SET user_id = 0 WHERE user_id = :id"),
-                                   {"id": current_user.id})
                 db.session.commit()
-                return redirect("/")
+                SECURITY_AUDIT.info("password_rotated")
+                if phase == "generated":
+                    _remove_generated_bootstrap(bootstrap_path, old)
+                clear_browser_login()
+                return redirect(url_for("AuthDBView.login"))
         return render_template_string("""
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -223,19 +360,17 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
 <form method="post">
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 <p><label>当前密码 <input name="current_password" type="password" autocomplete="current-password" required></label></p>
-<p><label>新密码 <input name="new_password" type="password" autocomplete="new-password" minlength="6" maxlength="256" required></label></p>
+<p><label>新密码 <input name="new_password" type="password" autocomplete="new-password" minlength="{{ minimum }}" maxlength="256" required></label></p>
 <button type="submit">保存密码</button>
-</form><p><a href="{{ url_for('AuthDBView.logout') }}">退出</a> · <a href="/">返回控制台</a></p>
+</form><p><a href="{{ url_for('AuthDBView.logout') }}">退出</a>{% if not pending %} · <a href="/">返回控制台</a>{% endif %}</p>
 </main></body></html>
-""", message=message)
+""", message=message, minimum=minimum, pending=pending)
 
     @app.route("/login")
     def login_alias():
         return redirect(url_for("AuthDBView.login"))
 
-    @app.get("/healthz")
-    def health():
-        return "", 200 if controller.gateway.alive() else 503
+    register_health_routes(app, controller, HealthProber())
 
     @app.get("/")
     @app.get("/index.html")
@@ -246,8 +381,6 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
             abort(403)
         page = (STATIC / "index.html").read_text(encoding="utf-8")
         page = page.replace('name="wb-csrf" content=""', f'name="wb-csrf" content="{generate_csrf()}"', 1)
-        if initial_password_pending():
-            page = page.replace("<body>", "<body>" + INITIAL_PASSWORD_BANNER, 1)
         return page
 
     @app.get("/providers.js")
@@ -327,6 +460,8 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
         # Authorization（Hermes 配置自带 Bearer），缺省时服务端注入内部密钥兜底。
         if not request.headers.get("Authorization"):
             return jsonify(error="缺少媒体网关访问密钥"), 401
+        # waitress 3 exposes a disconnect probe; other servers fall back to the
+        # legacy blocking wait inside the controller.
         status, body, headers = controller.media_mcp(
             method=request.method,
             body=request.get_data(cache=False),
@@ -337,8 +472,20 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
                 "Mcp-Session-Id": request.headers.get("Mcp-Session-Id") or "",
                 "MCP-Protocol-Version": request.headers.get("MCP-Protocol-Version") or "",
             },
+            disconnected=request.environ.get("waitress.client_disconnected"),
         )
-        return Response(body, status=status, headers=headers)
+        try:
+            return Response(body, status=status, headers=headers, direct_passthrough=True)
+        except BaseException:
+            # WSGI cannot close a stream that the route never handed off.
+            try:
+                close = getattr(body, "close", None)
+                if close is not None:
+                    close()
+            except Exception:
+                # A cleanup failure must not replace the response construction error.
+                pass
+            raise
 
     csrf.exempt(media_mcp)
 
@@ -367,7 +514,7 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
             result = dict(result)
             capabilities = {name: allowed(name) for name in set(PERMISSIONS.values())}
             capabilities["admin"] = builder.sm.has_access("can_list", "UserDBModelView")
-            capabilities["initialPassword"] = initial_password_pending()
+            capabilities["initialPassword"] = False
             result["permissions"] = capabilities
             if not capabilities["accounts"]:
                 result["sessions"] = []

@@ -2,6 +2,7 @@
 """Verification entry point. Does not start the deployable services."""
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,10 @@ def frontend():
 
 
 def python_checks():
+    # GnuPG absence must not turn real encryption checks into silent skips.
+    for tool in ("gpg", "gpgconf"):
+        if shutil.which(tool) is None:
+            raise SystemExit(f"python: required tool unavailable: {tool}")
     with tempfile.TemporaryDirectory(prefix="wbcc-coverage-") as tmp:
         env = dict(os.environ, COVERAGE_FILE=str(Path(tmp) / ".coverage"))
         run(sys.executable, "-m", "pip", "check")
@@ -71,7 +76,13 @@ def compose():
         command = ("docker", "compose", "--env-file", str(env_file), "-f", "docker-compose.yml")
         run(*command, "config", "--quiet")
         run(*command, "-f", "docker-compose.https.yml", "config", "--quiet")
-        print("Base and HTTPS Compose syntax OK")
+        restore_root = Path(tmp) / "synthetic-restore"
+        restore = str(ROOT / "scripts/fixture_restore_stack.py")
+        run(sys.executable, restore, "init", "--root", str(restore_root))
+        run(sys.executable, restore, "check", "--root", str(restore_root),
+            "--project", "ccswitchwb-restore-ci", "--main-image", "sha256:" + "c" * 64,
+            "--media-image", "sha256:" + "d" * 64)
+        print("Base, HTTPS and synthetic isolated-restore Compose syntax OK")
 
 
 def browser():

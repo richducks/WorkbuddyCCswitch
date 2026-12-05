@@ -1,0 +1,682 @@
+diff --git a/emptyrecovery.go b/emptyrecovery.go
+index b89b818..e468b97 100644
+--- a/emptyrecovery.go
++++ b/emptyrecovery.go
+@@ -42,10 +42,16 @@ type responseReadError struct{ err error }
+ 
+ func (r responseReadError) Read([]byte) (int, error) { return 0, r.err }
+ 
++// emptyRecoveryPossible 判定本请求是否具备触发空正文恢复的前置条件（开关 + 模型），
++// 供重试预算为恢复发送预留一次额度；账号站点条件仍在 recoverEmptyResponse 内判定。
++func emptyRecoveryPossible(r *http.Request, model string) bool {
++	return snapshotEmptyResponseRecovery(r) && normalizeModelName(model) == "deepseek-v4.1-flash"
++}
++
+ // recoverEmptyResponse 的关闭路径不读响应、不改请求。开启后暂存首段推理，
+ // 一旦出现正文/工具便立即恢复原流；只有正常 length 空回复才允许额外调用一次。
+ func recoverEmptyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, acc *Account, prof *upstreamProfile, raw []byte, model string, reqID uint64, started time.Time, stream bool) *http.Response {
+-	if !snapshotEmptyResponseRecovery(r) || prof.Key != "cn" || normalizeModelName(model) != "deepseek-v4.1-flash" {
++	if !emptyRecoveryPossible(r, model) || prof.Key != "cn" {
+ 		return resp
+ 	}
+ 	var body map[string]any
+diff --git a/error_contract.go b/error_contract.go
+index 0bc07bf..3f26448 100644
+--- a/error_contract.go
++++ b/error_contract.go
+@@ -163,3 +163,16 @@ func writeAnthropicErrorWithRequest(w http.ResponseWriter, r *http.Request, stat
+ 		},
+ 	})
+ }
++
++// streamFailureRetryable 仅在首个有效输出前、请求未取消、且失败为瞬时网络读错误或
++// 无 finish_reason 的干净 EOF 时建议客户端重试。已交付任何输出（含推理增量）的中断
++// 不可重试：重试会让客户端收到重复内容。空闲读超时按非瞬时处理，不建议重试。
++func streamFailureRetryable(r *http.Request, scanErr error, outputDelivered bool) bool {
++	if r.Context().Err() != nil || outputDelivered {
++		return false
++	}
++	if scanErr == nil {
++		return true
++	}
++	return isTransientNetworkError(scanErr)
++}
+diff --git a/main.go b/main.go
+index 8c03816..ce249e8 100644
+--- a/main.go
++++ b/main.go
+@@ -239,6 +239,21 @@ func doUpstreamRequest(r *http.Request, acc *Account, prof *upstreamProfile, ups
+ 		}
+ 
+ 		debugFullUpstreamRequest(r, req, upstreamBytes, try)
++		// S1-04：每次实际发送前登记本次请求的端到端重试预算；预算拒绝时不再发送（硬上限）。
++		// 请求已取消时不计入——未派发的发送不消耗额度。
++		if r.Context().Err() == nil && !retryBudgetFor(r).chargeSend(try > 0) {
++			debugEvent(r, "warn", "upstream_retry_budget_exhausted", map[string]any{
++				"attempt": try, "network_retry": try > 0,
++				"budget": retryBudgetFor(r).snapshot(),
++			})
++			if try > 0 && lastErr != nil {
++				// 上一尝试未写出请求头，对客户端而言仍是“可安全重发”的瞬时失败。
++				upstreamCancel()
++				return nil, nil, &safeUpstreamSendError{cause: lastErr}
++			}
++			upstreamCancel()
++			return nil, nil, errUpstreamAttemptBudgetExhausted
++		}
+ 		resp, err := cfg.HttpClient.Do(req)
+ 		debugFullUpstreamResponse(r, req, resp, try, headersWritten.Load(), bodyWritten.Load(), err)
+ 		if err == nil {
+@@ -270,7 +285,11 @@ func doUpstreamRequest(r *http.Request, acc *Account, prof *upstreamProfile, ups
+ 			}
+ 		}
+ 	}
+-	return nil, nil, lastErr
++	if lastErr != nil {
++		// 走到循环末尾的 lastErr 均为请求头未写出的瞬时失败，客户端重试无重复生成风险。
++		return nil, nil, &safeUpstreamSendError{cause: lastErr}
++	}
++	return nil, nil, nil
+ }
+ 
+ // -----------------------------------------------------------------------------
+@@ -3690,7 +3709,8 @@ func upstreamChat(w http.ResponseWriter, r *http.Request, reqID uint64, modelNam
+ 			log.Printf("[异常] traceId=%s requestId=%d 发生阶段=上游网络调用 账号=%s 异常=%v 业务影响=本次模型请求失败 是否已处理=是", traceID, reqID, acc.Path, err)
+ 			log.Printf("[#%d] 账号 %s [%s] 上游请求失败: %v", reqID, acc.Path, prof.Label, err)
+ 			recordModelFailure(modelName, "网络错误")
+-			writeUpstreamError(w, r, http.StatusBadGateway, "upstream_network_error", fmt.Sprintf("网络转发失败: %v", err))
++			// 仅请求头未写出（可安全重发）的瞬时失败才建议客户端重试。
++			writeUpstreamError(w, withUpstreamSendError(r, err), http.StatusBadGateway, "upstream_network_error", fmt.Sprintf("网络转发失败: %v", err))
+ 			return nil, nil, nil, false
+ 		}
+ 		upstreamCancel = bindModelConcurrency(r, resp, upstreamCancel, releaseSlot)
+@@ -3795,7 +3815,7 @@ func upstreamChat(w http.ResponseWriter, r *http.Request, reqID uint64, modelNam
+ 
+ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+ 	if r.Method != http.MethodPost {
+-		writeOpenAIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "仅支持 POST 请求")
++		writeOpenAIErrorWithRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "仅支持 POST 请求")
+ 		return
+ 	}
+ 
+@@ -3807,7 +3827,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+ 	readDuration := debugElapsedSince(readStarted)
+ 	if err != nil {
+ 		debugBodyReadFailed(r, bodyBytes, readStarted, err)
+-		writeOpenAIError(w, http.StatusBadRequest, "read_error", "读取请求体失败")
++		writeOpenAIErrorWithRequest(w, r, http.StatusBadRequest, "read_error", "读取请求体失败")
+ 		return
+ 	}
+ 	defer r.Body.Close()
+@@ -3818,7 +3838,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+ 	decodeDuration := time.Since(decodeStarted)
+ 	if decodeErr != nil {
+ 		debugBodyReadCompleted(r, bodyBytes, readDuration, decodeDuration, false, decodeErr)
+-		writeOpenAIError(w, http.StatusBadRequest, "invalid_json", "无效的 JSON 请求体")
++		writeOpenAIErrorWithRequest(w, r, http.StatusBadRequest, "invalid_json", "无效的 JSON 请求体")
+ 		return
+ 	}
+ 
+@@ -3846,7 +3866,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+ 			"reason":          reason,
+ 			"business_impact": "模型被网关配置禁用，请求未进入上游调用",
+ 		})
+-		writeOpenAIError(w, http.StatusForbidden, "model_disabled", reason)
++		writeOpenAIErrorWithRequest(w, r, http.StatusForbidden, "model_disabled", reason)
+ 		return
+ 	}
+ 
+@@ -3857,7 +3877,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+ 
+ 	upstreamBytes, err := json.Marshal(reqObj)
+ 	if err != nil {
+-		writeOpenAIError(w, http.StatusInternalServerError, "encode_error", "序列化请求失败")
++		writeOpenAIErrorWithRequest(w, r, http.StatusInternalServerError, "encode_error", "序列化请求失败")
+ 		return
+ 	}
+ 
+@@ -3867,6 +3887,10 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+ 		log.Printf("[#%d] POST /v1/chat/completions -> Upstream [Model: %s, Stream: %v]", reqID, modelName, isStream)
+ 	}
+ 
++	// S1-04：每请求端到端重试预算。网络重试、账号切换、首字节前重放与空正文恢复共用上限，
++	// 上限只收紧不放宽：网络重试上限仍由配置决定，重放仍只在首个有效字节前发生一次。
++	startModelRetryBudget(r, isStream && currentFirstByteRetry(), emptyRecoveryPossible(r, modelName))
++
+ 	resp, acc, prof, ok := upstreamChat(w, r, reqID, modelName, upstreamBytes, startTime)
+ 	if !ok {
+ 		return
+@@ -3903,7 +3927,7 @@ func streamChatResponseWithReplay(w http.ResponseWriter, r *http.Request, resp *
+ 
+ 	flusher, ok := w.(http.Flusher)
+ 	if !ok {
+-		writeOpenAIError(w, http.StatusInternalServerError, "streaming_unsupported", "服务器不支持流式响应 Flush")
++		writeOpenAIErrorWithRequest(w, r, http.StatusInternalServerError, "streaming_unsupported", "服务器不支持流式响应 Flush")
+ 		return
+ 	}
+ 
+@@ -4008,8 +4032,15 @@ func streamChatResponseWithReplay(w http.ResponseWriter, r *http.Request, resp *
+ 		if replayErr == nil && finishReason == "" {
+ 			replayErr = errStreamClosedWithoutFinish
+ 		}
+-		if canReplayStream(replayErr, guard.hasData(), replays < replayBudget, r.Context().Err() != nil) {
++		budgetLeft := replays < replayBudget
++		if budget := retryBudgetFor(r); budget != nil {
++			budgetLeft = budgetLeft && budget.canReplay()
++		}
++		if canReplayStream(replayErr, guard.hasData(), budgetLeft, r.Context().Err() != nil) {
+ 			replays++
++			if budget := retryBudgetFor(r); budget != nil {
++				budget.streamReplaysUsed++
++			}
+ 			log.Printf("[首字节前重放] traceId=%s requestId=%d 模型=%s 账号=%s 原因=首个有效字节前上游连接中断（%v），客户端尚未收到内容，安全重放 第%d次",
+ 				debugTraceID(r), reqID, modelName, acc.Path, safeDebugError(replayErr), replays)
+ 			debugEvent(r, "warn", "stream_first_byte_replay", map[string]any{
+@@ -4031,7 +4062,9 @@ func streamChatResponseWithReplay(w http.ResponseWriter, r *http.Request, resp *
+ 		if scanErr != nil {
+ 			if errors.Is(scanErr, errUpstreamAccountRestricted) {
+ 				markAccountRestricted(r, acc, reqID, modelName)
+-				payload, _ := json.Marshal(map[string]any{"error": accountRestrictionError()})
++				failure := accountRestrictionError()
++				addStreamErrorMetadata(r, failure, "account_restricted", false, startTime)
++				payload, _ := json.Marshal(map[string]any{"error": failure})
+ 				guard.writeData(string(payload))
+ 				statsObserveUsage(r, usage, false)
+ 				recordModelTokens(modelName, usage, reqID)
+@@ -4039,6 +4072,7 @@ func streamChatResponseWithReplay(w http.ResponseWriter, r *http.Request, resp *
+ 				return
+ 			}
+ 			if failure := upstreamSSEClientError(scanErr); failure != nil {
++				addStreamErrorMetadata(r, failure, "upstream_error", false, startTime)
+ 				payload, _ := json.Marshal(map[string]any{"error": failure})
+ 				guard.writeData(string(payload))
+ 				statsObserveUsage(r, usage, false)
+@@ -4056,13 +4090,14 @@ func streamChatResponseWithReplay(w http.ResponseWriter, r *http.Request, resp *
+ 			if errors.Is(scanErr, context.DeadlineExceeded) {
+ 				reason = fmt.Sprintf("上游超过 %v 无数据，判定连接卡死并中断，本次回复不完整", currentIdleTimeout())
+ 			}
+-			errPayload, _ := json.Marshal(map[string]any{
+-				"error": map[string]any{
+-					"message": reason,
+-					"type":    "upstream_stream_interrupted",
+-					"code":    "stream_interrupted",
+-				},
+-			})
++			failure := map[string]any{
++				"message": reason,
++				"type":    "upstream_stream_interrupted",
++				"code":    "stream_interrupted",
++			}
++			// 仅在客户端尚未收到任何输出且为瞬时读错误时建议重试。
++			addStreamErrorMetadata(r, failure, "stream_interrupted", streamFailureRetryable(r, scanErr, guard.hasData()), startTime)
++			errPayload, _ := json.Marshal(map[string]any{"error": failure})
+ 			guard.writeData(string(errPayload))
+ 			log.Printf("[异常] traceId=%s requestId=%d 发生阶段=上游流式读取 账号=%s 异常=%v 业务影响=本次响应不完整，已向客户端下发中断错误而非伪造结束", debugTraceID(r), reqID, acc.Path, scanErr)
+ 		} else if finishReason == "" {
+@@ -4074,18 +4109,18 @@ func streamChatResponseWithReplay(w http.ResponseWriter, r *http.Request, resp *
+ 				"saw_done":        sawDone,
+ 				"business_impact": "上游干净结束但没有 finish_reason，已拒绝当成成功，未补发 [DONE]",
+ 			})
+-			errPayload, _ := json.Marshal(map[string]any{
+-				"error": map[string]any{
+-					"message": errStreamClosedWithoutFinish.Error(),
+-					"type":    "upstream_stream_incomplete",
+-					"code":    "stream_closed_without_finish",
+-				},
+-			})
++			failure := map[string]any{
++				"message": errStreamClosedWithoutFinish.Error(),
++				"type":    "upstream_stream_incomplete",
++				"code":    "stream_closed_without_finish",
++			}
++			addStreamErrorMetadata(r, failure, "stream_closed_without_finish", streamFailureRetryable(r, nil, guard.hasData()), startTime)
++			errPayload, _ := json.Marshal(map[string]any{"error": failure})
+ 			guard.writeData(string(errPayload))
+ 			log.Printf("[异常] traceId=%s requestId=%d 发生阶段=上游流结束 账号=%s 结果=拒绝当成成功 原因=连接正常关闭但没有非空 finish_reason 是否看到DONE=%t 业务影响=不补发 [DONE]，客户端收到 stream_closed_without_finish 是否已处理=是",
+ 				debugTraceID(r), reqID, acc.Path, sawDone)
+ 		} else if output.emptyLimit(finishReason) {
+-			payload, _ := json.Marshal(outputBudgetErrorPayload(usage, false))
++			payload, _ := json.Marshal(outputBudgetErrorWithRequest(r, usage, false, startTime))
+ 			guard.writeData(string(payload))
+ 		} else {
+ 			if sawDone {
+@@ -4142,7 +4177,7 @@ func writeChatAggregate(w http.ResponseWriter, r *http.Request, resp *http.Respo
+ 			return
+ 		}
+ 		logAggregateFailure(r, reqID, err)
+-		writeOpenAIError(w, http.StatusInternalServerError, "aggregate_error", "聚合上游流式响应失败: "+err.Error())
++		writeOpenAIErrorWithRequest(w, r, http.StatusInternalServerError, "aggregate_error", "聚合上游流式响应失败: "+err.Error())
+ 		return
+ 	}
+ 	completionJSON = restoreChatCompletionIdentity(r, completionJSON)
+@@ -4154,7 +4189,7 @@ func writeChatAggregate(w http.ResponseWriter, r *http.Request, resp *http.Respo
+ 	recordModelTokens(modelName, usage, reqID)
+ 	recordModelLatency(modelName, time.Since(startTime))
+ 	if output.emptyLimit(finish) {
+-		writeOutputBudgetError(w, usage, false)
++		writeOutputBudgetError(w, r, usage, false)
+ 		return
+ 	}
+ 	w.Header().Set("Content-Type", "application/json")
+diff --git a/messages.go b/messages.go
+index 3c317b1..ad0a87e 100644
+--- a/messages.go
++++ b/messages.go
+@@ -44,10 +44,10 @@ func writeUpstreamError(w http.ResponseWriter, r *http.Request, statusCode int,
+ 	// Anthropic 路由，避免错误响应退回 OpenAI 形状或误伤其他接口。
+ 	if r.Context().Value(anthropicErrFmtKey{}) == true ||
+ 		r.URL.Path == "/v1/messages" || r.URL.Path == "/v1/messages/count_tokens" {
+-		writeAnthropicError(w, statusCode, anthropicErrType(errType), message)
++		writeAnthropicErrorWithRequest(w, r, statusCode, anthropicErrType(errType), errType, message)
+ 		return
+ 	}
+-	writeOpenAIError(w, statusCode, errType, message)
++	writeOpenAIErrorWithRequest(w, r, statusCode, errType, message)
+ }
+ 
+ func writeAnthropicError(w http.ResponseWriter, statusCode int, errType, message string) {
+@@ -80,7 +80,7 @@ func anthropicErrType(errType string) string {
+ // handleMessages 处理 POST /v1/messages（Anthropic Messages API）。
+ func handleMessages(w http.ResponseWriter, r *http.Request) {
+ 	if r.Method != http.MethodPost {
+-		writeAnthropicError(w, http.StatusMethodNotAllowed, "api_error", "仅支持 POST 请求")
++		writeAnthropicErrorWithRequest(w, r, http.StatusMethodNotAllowed, "api_error", "method_not_allowed", "仅支持 POST 请求")
+ 		return
+ 	}
+ 	// 标记错误出口走 Anthropic 形状（含 upstreamChat 内部的账号调度错误）。
+@@ -94,7 +94,7 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
+ 	readDuration := debugElapsedSince(readStarted)
+ 	if err != nil {
+ 		debugBodyReadFailed(r, bodyBytes, readStarted, err)
+-		writeAnthropicError(w, http.StatusBadRequest, "api_error", "读取请求体失败")
++		writeAnthropicErrorWithRequest(w, r, http.StatusBadRequest, "api_error", "read_error", "读取请求体失败")
+ 		return
+ 	}
+ 	defer r.Body.Close()
+@@ -105,7 +105,7 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
+ 	decodeDuration := time.Since(decodeStarted)
+ 	if decodeErr != nil {
+ 		debugBodyReadCompleted(r, bodyBytes, readDuration, decodeDuration, false, decodeErr)
+-		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", "无效的 JSON 请求体")
++		writeAnthropicErrorWithRequest(w, r, http.StatusBadRequest, "invalid_request_error", "invalid_json", "无效的 JSON 请求体")
+ 		return
+ 	}
+ 
+@@ -130,7 +130,7 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
+ 			"reason":          reason,
+ 			"business_impact": "模型被网关配置禁用，请求未进入上游调用",
+ 		})
+-		writeAnthropicError(w, http.StatusForbidden, "permission_error", reason)
++		writeAnthropicErrorWithRequest(w, r, http.StatusForbidden, "permission_error", "model_disabled", reason)
+ 		return
+ 	}
+ 
+@@ -155,7 +155,7 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
+ 			"status_code": http.StatusBadRequest, "reason": err.Error(),
+ 			"business_impact": "协议参数无法转换，未调用上游",
+ 		})
+-		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
++		writeAnthropicErrorWithRequest(w, r, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
+ 		return
+ 	}
+ 	chatReq["stream"] = true // 上游强制流式，非流式由网关本地聚合
+@@ -166,7 +166,7 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
+ 
+ 	upstreamBytes, err := json.Marshal(chatReq)
+ 	if err != nil {
+-		writeAnthropicError(w, http.StatusInternalServerError, "api_error", "序列化请求失败")
++		writeAnthropicErrorWithRequest(w, r, http.StatusInternalServerError, "api_error", "encode_error", "序列化请求失败")
+ 		return
+ 	}
+ 
+@@ -178,6 +178,9 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
+ 	log.Printf("[协议转换] traceId=%s requestId=%d 入口=/v1/messages 模型=%s 流式=%t 上游请求字节=%d 结构化输出=%t 结果=已转换并应用统一规则，未记录提示词或schema正文",
+ 		w.Header().Get("X-Trace-ID"), reqID, modelName, isStream, len(upstreamBytes), chatReq["response_format"] != nil)
+ 
++	// S1-04：每请求端到端重试预算；Messages 协议不重放，仅网络重试、账号切换与空正文恢复共用上限。
++	startModelRetryBudget(r, false, emptyRecoveryPossible(r, modelName))
++
+ 	resp, acc, prof, ok := upstreamChat(w, r, reqID, modelName, upstreamBytes, startTime)
+ 	if !ok {
+ 		return
+@@ -635,6 +638,12 @@ func newAnthropicStreamState(modelName string, wantThinking bool) *anthropicStre
+ }
+ 
+ // emit 格式化一个 Anthropic SSE 事件（event 行 + data 行 + 空行）。
++// deliveredOutput 报告客户端是否已收到任何有效输出（推理、正文或工具调用）。
++// 已交付输出的中断不可建议客户端重试：重试会让客户端收到重复内容。
++func (s *anthropicStreamState) deliveredOutput() bool {
++	return s.thinking != nil || s.output.delivered()
++}
++
+ func (s *anthropicStreamState) emit(eventType string, data map[string]any) []byte {
+ 	data["type"] = eventType
+ 	b, err := json.Marshal(data)
+@@ -1001,7 +1010,7 @@ func streamMessagesResponse(w http.ResponseWriter, r *http.Request, resp *http.R
+ 
+ 	flusher, ok := w.(http.Flusher)
+ 	if !ok {
+-		writeAnthropicError(w, http.StatusInternalServerError, "api_error", "服务器不支持流式响应 Flush")
++		writeAnthropicErrorWithRequest(w, r, http.StatusInternalServerError, "api_error", "streaming_unsupported", "服务器不支持流式响应 Flush")
+ 		return
+ 	}
+ 	writeEvent := func(b []byte) {
+@@ -1021,11 +1030,14 @@ func streamMessagesResponse(w http.ResponseWriter, r *http.Request, resp *http.R
+ 	if scanErr != nil {
+ 		if errors.Is(scanErr, errUpstreamAccountRestricted) {
+ 			markAccountRestricted(r, acc, reqID, modelName)
+-			writeEvent(state.emit("error", map[string]any{"error": accountRestrictionError()}))
++			failure := accountRestrictionError()
++			addStreamErrorMetadata(r, failure, "account_restricted", false, startTime)
++			writeEvent(state.emit("error", map[string]any{"error": failure}))
+ 			recordModelLatency(modelName, time.Since(startTime))
+ 			return
+ 		}
+ 		if failure := upstreamSSEClientError(scanErr); failure != nil {
++			addStreamErrorMetadata(r, failure, "upstream_error", false, startTime)
+ 			writeEvent(state.emit("error", map[string]any{"error": failure}))
+ 			recordModelLatency(modelName, time.Since(startTime))
+ 			return
+@@ -1040,9 +1052,10 @@ func streamMessagesResponse(w http.ResponseWriter, r *http.Request, resp *http.R
+ 		if errors.Is(scanErr, context.DeadlineExceeded) {
+ 			reason = fmt.Sprintf("上游超过 %v 无数据，判定连接卡死并中断，本次回复不完整", currentIdleTimeout())
+ 		}
+-		writeEvent(state.emit("error", map[string]any{
+-			"error": map[string]any{"type": "api_error", "message": reason},
+-		}))
++		failure := map[string]any{"type": "api_error", "message": reason}
++		// 仅在客户端尚未收到任何输出且为瞬时读错误时建议重试。
++		addStreamErrorMetadata(r, failure, "stream_interrupted", streamFailureRetryable(r, scanErr, state.deliveredOutput()), startTime)
++		writeEvent(state.emit("error", map[string]any{"error": failure}))
+ 		log.Printf("[异常] traceId=%s requestId=%d 发生阶段=上游流式读取 账号=%s 异常=%v 业务影响=本次响应不完整，已下发 error 事件而非伪造完成", debugTraceID(r), reqID, acc.Path, scanErr)
+ 		recordModelLatency(modelName, time.Since(startTime))
+ 		return
+@@ -1054,9 +1067,9 @@ func streamMessagesResponse(w http.ResponseWriter, r *http.Request, resp *http.R
+ 			"finish_reason":   "",
+ 			"business_impact": "上游干净结束但没有 finish_reason，已拒绝 message_stop，改为 error 事件",
+ 		})
+-		writeEvent(state.emit("error", map[string]any{
+-			"error": map[string]any{"type": "api_error", "message": "上游流结束但没有 finish_reason，本次回复不完整"},
+-		}))
++		failure := map[string]any{"type": "api_error", "message": "上游流结束但没有 finish_reason，本次回复不完整"}
++		addStreamErrorMetadata(r, failure, "stream_closed_without_finish", streamFailureRetryable(r, nil, state.deliveredOutput()), startTime)
++		writeEvent(state.emit("error", map[string]any{"error": failure}))
+ 		log.Printf("[异常] traceId=%s requestId=%d 发生阶段=Messages收尾 账号=%s 结果=拒绝当成成功 原因=上游干净结束但没有 finish_reason", debugTraceID(r), reqID, acc.Path)
+ 		recordModelLatency(modelName, time.Since(startTime))
+ 		return
+@@ -1067,7 +1080,7 @@ func streamMessagesResponse(w http.ResponseWriter, r *http.Request, resp *http.R
+ 	recordModelTokens(modelName, state.usage, reqID)
+ 	recordModelLatency(modelName, time.Since(startTime))
+ 	if state.output.emptyLimit(state.finish) {
+-		writeEvent(state.emit("error", outputBudgetErrorPayload(state.anthropicUsage(), true)))
++		writeEvent(state.emit("error", outputBudgetErrorWithRequest(r, state.anthropicUsage(), true, startTime)))
+ 		return
+ 	}
+ 	writeEvent(state.finishEvents())
+@@ -1102,7 +1115,7 @@ func writeMessagesAggregate(w http.ResponseWriter, r *http.Request, resp *http.R
+ 			"error":      safeDebugError(err),
+ 		})
+ 		log.Printf("[异常] traceId=%s requestId=%d 发生阶段=上游聚合读取 账号=%s 异常=%v", debugTraceID(r), reqID, acc.Path, err)
+-		writeAnthropicError(w, http.StatusInternalServerError, "api_error", "聚合上游流式响应失败: "+err.Error())
++		writeAnthropicErrorWithRequest(w, r, http.StatusInternalServerError, "api_error", "aggregate_error", "聚合上游流式响应失败: "+err.Error())
+ 		return
+ 	}
+ 	if state.finish == "" {
+@@ -1110,7 +1123,7 @@ func writeMessagesAggregate(w http.ResponseWriter, r *http.Request, resp *http.R
+ 			"error_type":      "stream_closed_without_finish",
+ 			"business_impact": "上游干净结束但没有 finish_reason，拒绝聚合为完整 Message",
+ 		})
+-		writeAnthropicError(w, http.StatusBadGateway, "api_error", "上游流结束但没有 finish_reason，本次回复不完整")
++		writeAnthropicErrorWithRequest(w, r, http.StatusBadGateway, "api_error", "stream_closed_without_finish", "上游流结束但没有 finish_reason，本次回复不完整")
+ 		return
+ 	}
+ 	logOutputBudget(r, reqID, modelName, state.finish, state.output, state.usage)
+@@ -1119,7 +1132,7 @@ func writeMessagesAggregate(w http.ResponseWriter, r *http.Request, resp *http.R
+ 		statsObserveUsage(r, state.usage, false)
+ 		recordModelTokens(modelName, state.usage, reqID)
+ 		recordModelLatency(modelName, time.Since(startTime))
+-		writeOutputBudgetError(w, state.anthropicUsage(), true)
++		writeOutputBudgetError(w, r, state.anthropicUsage(), true)
+ 		return
+ 	}
+ 	// 非流式聚合也要冲刷还原器暂存的尾部，否则 text/reasoning 结尾会被截断。
+@@ -1140,7 +1153,7 @@ func writeMessagesAggregate(w http.ResponseWriter, r *http.Request, resp *http.R
+ 	recordModelLatency(modelName, time.Since(startTime))
+ 	out, err := json.Marshal(msg)
+ 	if err != nil {
+-		writeAnthropicError(w, http.StatusInternalServerError, "api_error", "序列化响应失败")
++		writeAnthropicErrorWithRequest(w, r, http.StatusInternalServerError, "api_error", "encode_error", "序列化响应失败")
+ 		return
+ 	}
+ 	w.Header().Set("Content-Type", "application/json")
+@@ -1161,7 +1174,7 @@ func writeMessagesAggregate(w http.ResponseWriter, r *http.Request, resp *http.R
+ // 本地估算不打上游：CJK 约 1 token/字、ASCII 约 4 字符/token。
+ func handleCountTokens(w http.ResponseWriter, r *http.Request) {
+ 	if r.Method != http.MethodPost {
+-		writeAnthropicError(w, http.StatusMethodNotAllowed, "api_error", "仅支持 POST 请求")
++		writeAnthropicErrorWithRequest(w, r, http.StatusMethodNotAllowed, "api_error", "method_not_allowed", "仅支持 POST 请求")
+ 		return
+ 	}
+ 	readStarted := debugBodyReadStarted(r)
+@@ -1169,7 +1182,7 @@ func handleCountTokens(w http.ResponseWriter, r *http.Request) {
+ 	readDuration := debugElapsedSince(readStarted)
+ 	if err != nil {
+ 		debugBodyReadFailed(r, bodyBytes, readStarted, err)
+-		writeAnthropicError(w, http.StatusBadRequest, "api_error", "读取请求体失败")
++		writeAnthropicErrorWithRequest(w, r, http.StatusBadRequest, "api_error", "read_error", "读取请求体失败")
+ 		return
+ 	}
+ 	defer r.Body.Close()
+@@ -1178,7 +1191,7 @@ func handleCountTokens(w http.ResponseWriter, r *http.Request) {
+ 	err = json.Unmarshal(bodyBytes, &msgReq)
+ 	debugBodyReadCompleted(r, bodyBytes, readDuration, time.Since(decodeStarted), err == nil, err)
+ 	if err != nil {
+-		writeAnthropicError(w, http.StatusBadRequest, "invalid_request_error", "无效的 JSON 请求体")
++		writeAnthropicErrorWithRequest(w, r, http.StatusBadRequest, "invalid_request_error", "invalid_json", "无效的 JSON 请求体")
+ 		return
+ 	}
+ 	tokens := estimateAnthropicInputTokens(msgReq)
+diff --git a/outputbudget.go b/outputbudget.go
+index 337e462..8fb8cd2 100644
+--- a/outputbudget.go
++++ b/outputbudget.go
+@@ -5,6 +5,7 @@ import (
+ 	"log"
+ 	"net/http"
+ 	"strings"
++	"time"
+ )
+ 
+ const outputBudgetErrorCode = "output_budget_exhausted"
+@@ -74,12 +75,25 @@ func outputBudgetErrorPayload(usage map[string]any, anthropic bool) map[string]a
+ }
+ 
+ // 聚合请求使用 400，明确这是预算不足，不把已计费的生成变成可自动重试的 5xx。
+-func writeOutputBudgetError(w http.ResponseWriter, usage map[string]any, anthropic bool) {
++func writeOutputBudgetError(w http.ResponseWriter, r *http.Request, usage map[string]any, anthropic bool) {
+ 	w.Header().Set("Content-Type", "application/json")
+ 	w.WriteHeader(http.StatusBadRequest)
+-	_ = json.NewEncoder(w).Encode(outputBudgetErrorPayload(usage, anthropic))
++	_ = json.NewEncoder(w).Encode(outputBudgetErrorWithRequest(r, usage, anthropic, requestStartFor(r)))
+ }
+ 
++// outputBudgetErrorWithRequest 在既有预算错误载荷上附加统一错误契约字段（error_contract.go）。
++// 输出预算耗尽属于确定性结果：重试同样会耗尽，retryable 恒为 false。
++func outputBudgetErrorWithRequest(r *http.Request, usage map[string]any, anthropic bool, startTime time.Time) map[string]any {
++	payload := outputBudgetErrorPayload(usage, anthropic)
++	if failure, ok := payload["error"].(map[string]any); ok {
++		addStreamErrorMetadata(r, failure, outputBudgetErrorCode, false, startTime)
++	}
++	return payload
++}
++
++// delivered 报告是否已产出正文或工具调用（推理不计：网关不会把仅推理的回复当成有效输出）。
++func (s completionOutput) delivered() bool { return s.content || s.tool }
++
+ func logOutputBudget(r *http.Request, reqID uint64, model, finish string, output completionOutput, usage map[string]any) {
+ 	if finish != "length" {
+ 		return
+diff --git a/responses.go b/responses.go
+index a17bbf4..797de70 100644
+--- a/responses.go
++++ b/responses.go
+@@ -29,7 +29,7 @@ import (
+ // handleResponses 处理 POST /v1/responses。
+ func handleResponses(w http.ResponseWriter, r *http.Request) {
+ 	if r.Method != http.MethodPost {
+-		writeOpenAIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "仅支持 POST 请求")
++		writeOpenAIErrorWithRequest(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "仅支持 POST 请求")
+ 		return
+ 	}
+ 
+@@ -41,7 +41,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
+ 	readDuration := debugElapsedSince(readStarted)
+ 	if err != nil {
+ 		debugBodyReadFailed(r, bodyBytes, readStarted, err)
+-		writeOpenAIError(w, http.StatusBadRequest, "read_error", "读取请求体失败")
++		writeOpenAIErrorWithRequest(w, r, http.StatusBadRequest, "read_error", "读取请求体失败")
+ 		return
+ 	}
+ 	defer r.Body.Close()
+@@ -52,7 +52,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
+ 	decodeDuration := time.Since(decodeStarted)
+ 	if decodeErr != nil {
+ 		debugBodyReadCompleted(r, bodyBytes, readDuration, decodeDuration, false, decodeErr)
+-		writeOpenAIError(w, http.StatusBadRequest, "invalid_json", "无效的 JSON 请求体")
++		writeOpenAIErrorWithRequest(w, r, http.StatusBadRequest, "invalid_json", "无效的 JSON 请求体")
+ 		return
+ 	}
+ 
+@@ -76,13 +76,13 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
+ 			"reason":          reason,
+ 			"business_impact": "模型被网关配置禁用，请求未进入上游调用",
+ 		})
+-		writeOpenAIError(w, http.StatusForbidden, "model_disabled", reason)
++		writeOpenAIErrorWithRequest(w, r, http.StatusForbidden, "model_disabled", reason)
+ 		return
+ 	}
+ 
+ 	chatReq, toolMap, err := responsesToChatRequestDetailed(respReq, modelName)
+ 	if err != nil {
+-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request", err.Error())
++		writeOpenAIErrorWithRequest(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+ 		return
+ 	}
+ 	chatReq["stream"] = true // 上游强制流式，非流式由网关本地聚合
+@@ -94,12 +94,15 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
+ 
+ 	upstreamBytes, err := json.Marshal(chatReq)
+ 	if err != nil {
+-		writeOpenAIError(w, http.StatusInternalServerError, "encode_error", "序列化请求失败")
++		writeOpenAIErrorWithRequest(w, r, http.StatusInternalServerError, "encode_error", "序列化请求失败")
+ 		return
+ 	}
+ 
+ 	log.Printf("[#%d] POST /v1/responses -> Upstream [Model: %s, Stream: %v]", reqID, modelName, isStream)
+ 
++	// S1-04：每请求端到端重试预算；Responses 协议不重放，仅网络重试、账号切换与空正文恢复共用上限。
++	startModelRetryBudget(r, false, emptyRecoveryPossible(r, modelName))
++
+ 	resp, acc, prof, ok := upstreamChat(w, r, reqID, modelName, upstreamBytes, startTime)
+ 	if !ok {
+ 		return
+@@ -606,7 +609,7 @@ func writeResponsesAggregate(w http.ResponseWriter, r *http.Request, resp *http.
+ 			"error":      safeDebugError(err),
+ 		})
+ 		logAggregateFailure(r, reqID, err)
+-		writeOpenAIError(w, http.StatusInternalServerError, "aggregate_error", "聚合上游流式响应失败: "+err.Error())
++		writeOpenAIErrorWithRequest(w, r, http.StatusInternalServerError, "aggregate_error", "聚合上游流式响应失败: "+err.Error())
+ 		return
+ 	}
+ 	usage := usageFromCompletion(completionJSON)
+@@ -623,7 +626,7 @@ func writeResponsesAggregate(w http.ResponseWriter, r *http.Request, resp *http.
+ 			"error":      safeDebugError(err),
+ 		})
+ 		log.Printf("[#%d] Responses 转换失败: %v", reqID, err)
+-		writeOpenAIError(w, http.StatusInternalServerError, "translate_error", "转换 Responses 响应失败: "+err.Error())
++		writeOpenAIErrorWithRequest(w, r, http.StatusInternalServerError, "translate_error", "转换 Responses 响应失败: "+err.Error())
+ 		return
+ 	}
+ 	out = restoreResponsesIdentity(r, out)
+@@ -860,7 +863,7 @@ func streamResponsesResponse(w http.ResponseWriter, r *http.Request, resp *http.
+ 
+ 	flusher, ok := w.(http.Flusher)
+ 	if !ok {
+-		writeOpenAIError(w, http.StatusInternalServerError, "streaming_unsupported", "服务器不支持流式响应 Flush")
++		writeOpenAIErrorWithRequest(w, r, http.StatusInternalServerError, "streaming_unsupported", "服务器不支持流式响应 Flush")
+ 		return
+ 	}
+ 
+@@ -1093,12 +1096,15 @@ func streamResponsesResponse(w http.ResponseWriter, r *http.Request, resp *http.
+ 		if errors.Is(scanErr, errUpstreamAccountRestricted) {
+ 			markAccountRestricted(r, acc, reqID, modelName)
+ 			failed := buildResponsesEnvelope(respID, modelName, created)
+-			failed["status"], failed["error"] = "failed", accountRestrictionError()
++			failure := accountRestrictionError()
++			addStreamErrorMetadata(r, failure, "account_restricted", false, startTime)
++			failed["status"], failed["error"] = "failed", failure
+ 			emit("response.failed", map[string]any{"response": failed})
+ 			recordModelLatency(modelName, time.Since(startTime))
+ 			return
+ 		}
+ 		if failure := upstreamSSEClientError(scanErr); failure != nil {
++			addStreamErrorMetadata(r, failure, "upstream_error", false, startTime)
+ 			failed := buildResponsesEnvelope(respID, modelName, created)
+ 			failed["status"], failed["error"] = "failed", failure
+ 			emit("response.failed", map[string]any{"response": failed})
+@@ -1117,7 +1123,11 @@ func streamResponsesResponse(w http.ResponseWriter, r *http.Request, resp *http.
+ 		}
+ 		failed := buildResponsesEnvelope(respID, modelName, created)
+ 		failed["status"] = "failed"
+-		failed["error"] = map[string]any{"code": "stream_interrupted", "message": reason}
++		failure := map[string]any{"code": "stream_interrupted", "message": reason}
++		// 仅在客户端尚未收到任何输出且为瞬时读错误时建议重试。
++		delivered := reasoningSB.Len() > 0 || msgSB.Len() > 0 || len(toolOrder) > 0
++		addStreamErrorMetadata(r, failure, "stream_interrupted", streamFailureRetryable(r, scanErr, delivered), startTime)
++		failed["error"] = failure
+ 		emit("response.failed", map[string]any{"response": failed})
+ 		log.Printf("[异常] traceId=%s requestId=%d 发生阶段=上游流式读取 账号=%s 异常=%v 业务影响=本次响应不完整，已下发 response.failed 而非伪造完成", debugTraceID(r), reqID, acc.Path, scanErr)
+ 		recordModelLatency(modelName, time.Since(startTime))
+@@ -1138,10 +1148,13 @@ func streamResponsesResponse(w http.ResponseWriter, r *http.Request, resp *http.
+ 		})
+ 		failed := buildResponsesEnvelope(respID, modelName, created)
+ 		failed["status"] = "failed"
+-		failed["error"] = map[string]any{
++		failure := map[string]any{
+ 			"code":    "stream_closed_without_finish",
+ 			"message": errStreamClosedWithoutFinish.Error(),
+ 		}
++		delivered := reasoningSB.Len() > 0 || msgSB.Len() > 0 || len(toolOrder) > 0
++		addStreamErrorMetadata(r, failure, "stream_closed_without_finish", streamFailureRetryable(r, nil, delivered), startTime)
++		failed["error"] = failure
+ 		emit("response.failed", map[string]any{"response": failed})
+ 		log.Printf("[异常] traceId=%s requestId=%d 发生阶段=Responses收尾 账号=%s 结果=拒绝当成成功 原因=上游干净结束但没有 finish_reason 是否看到DONE=%t 已收到推理字符数=%d 已收到正文字符数=%d 工具调用数=%d 业务影响=不下发 output_item.done 和 response.completed，客户端收到 response.failed 是否已处理=是",
+ 			debugTraceID(r), reqID, acc.Path, sawDone, reasoningSB.Len(), msgSB.Len(), len(toolOrder))
+diff --git a/stream_resilience.go b/stream_resilience.go
+index bff976e..19136d7 100644
+--- a/stream_resilience.go
++++ b/stream_resilience.go
+@@ -145,14 +145,15 @@ func replayUpstreamChat(w http.ResponseWriter, r *http.Request, reqID uint64, mo
+ 		if status == 0 {
+ 			status = http.StatusBadGateway
+ 		}
+-		payload, _ = json.Marshal(map[string]any{
+-			"error": map[string]any{
+-				"message": "首字节前重放失败，本次响应不完整",
+-				"type":    "upstream_stream_interrupted",
+-				"code":    "stream_replay_failed",
+-				"status":  status,
+-			},
+-		})
++		failure := map[string]any{
++			"message": "首字节前重放失败，本次响应不完整",
++			"type":    "upstream_stream_interrupted",
++			"code":    "stream_replay_failed",
++			"status":  status,
++		}
++		// 上游未返回可解析的错误体，原因未知，不建议客户端自动重试。
++		addStreamErrorMetadata(r, failure, "stream_replay_failed", false, startTime)
++		payload, _ = json.Marshal(map[string]any{"error": failure})
+ 	}
+ 	guard.writeData(string(payload))
+ 	log.Printf("[异常] traceId=%s requestId=%d 发生阶段=首字节前重放 模型=%s 结果=重放未取得可用上游响应 业务影响=已通过SSE错误事件通知客户端，不伪造[DONE]",

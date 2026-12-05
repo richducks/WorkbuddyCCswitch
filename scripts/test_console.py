@@ -11,12 +11,118 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 boot = importlib.import_module("boot")
 ctrl = importlib.import_module("controller")
+
+
+class GatewayContractTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.web = self.root / "web"
+        self.web.mkdir()
+        self.binary = self.root / "gateway-fixture"
+        self.port = 19317
+        self.spawn = Mock()
+        for stub in (
+            patch.multiple(ctrl, ROOT=self.root, WEB_DATA=self.web, BIN=self.binary, GW_PORT=self.port),
+            patch.object(ctrl, "os", SimpleNamespace(environ={"GATEWAY_TEST_ENV": "fixture"})),
+            patch.multiple(ctrl.subprocess, run=Mock(return_value=SimpleNamespace(stdout="fixture\n")), Popen=self.spawn),
+        ):
+            stub.start()
+            self.addCleanup(stub.stop)
+        self.gateway = ctrl.Gateway()
+
+    def test_gateway_contract_resolves_replaced_subprocess_at_each_operation(self):
+        class ReplacementTimeoutExpired(Exception):
+            pass
+
+        # If the original module is used, setUp's guard returns an exited process.
+        self.spawn.return_value.poll.return_value = 0
+        version_api = SimpleNamespace(run=Mock(return_value=SimpleNamespace(stdout="replacement version\n")))
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = [ReplacementTimeoutExpired(), -9]
+        serve_api = SimpleNamespace(Popen=Mock(return_value=proc), STDOUT=object(), DEVNULL=object())
+        stop_api = SimpleNamespace(TimeoutExpired=ReplacementTimeoutExpired)
+
+        with self.subTest(operation="version"), patch.object(ctrl, "subprocess", version_api):
+            gateway = ctrl.Gateway()
+            version_api.run.assert_called_once_with(
+                [str(self.binary), "version"], cwd=self.root, capture_output=True,
+                text=True, check=True, timeout=10,
+            )
+            self.assertEqual(gateway.version, "replacement version")
+
+        with self.subTest(operation="serve"), patch.object(ctrl, "subprocess", serve_api):
+            gateway.start()
+            serve_api.Popen.assert_called_once()
+            args, kwargs = serve_api.Popen.call_args
+            self.assertEqual(args, ([str(self.binary), "serve", "-addr", "0.0.0.0", "-port", str(self.port)],))
+            self.assertIs(kwargs["stderr"], serve_api.STDOUT)
+            self.assertIs(kwargs["stdin"], serve_api.DEVNULL)
+
+        with self.subTest(operation="stop"), patch.object(ctrl, "subprocess", stop_api):
+            gateway.stop(timeout=2)
+            self.assertEqual(proc.method_calls, [
+                call.poll(), call.terminate(), call.wait(2), call.kill(), call.wait(timeout=10),
+            ])
+            self.assertIsNone(gateway.proc)
+
+    def test_gateway_contract_consumes_preserve_marker_on_first_spawn(self):
+        marker = self.web / ".preserve-checkin-once"
+        marker.touch()
+        first = Mock()
+        first.poll.return_value = None
+        self.spawn.side_effect = [first, Mock()]
+
+        self.gateway.start()
+        self.assertFalse(marker.exists())
+        first.poll.return_value = 1
+        self.gateway.start()
+        self.assertFalse(marker.exists())
+
+        command = [str(self.binary), "serve", "-addr", "0.0.0.0", "-port", str(self.port)]
+        options = {"cwd": self.root, "stderr": ctrl.subprocess.STDOUT, "stdin": ctrl.subprocess.DEVNULL}
+        env = {
+            "GATEWAY_TEST_ENV": "fixture",
+            "WB_MANUAL_CHECKIN_SOCKET": str(self.web / "manual-checkin.sock"),
+            "WB_AUTO_CHECKIN_DISABLED_FILE": str(self.web / "auto-checkin.disabled"),
+        }
+        self.assertEqual(self.spawn.call_args_list, [
+            call(command, **options, env={**env, "WB_PRESERVE_CHECKIN_SCHEDULE": "1"}),
+            call(command, **options, env=env),
+        ])
+
+    def test_gateway_contract_start_keeps_live_process(self):
+        proc = self.spawn.return_value
+        proc.poll.return_value = None
+
+        self.gateway.start()
+        self.gateway.start()
+
+        self.spawn.assert_called_once()
+        self.assertIs(self.gateway.proc, proc)
+        self.assertTrue(self.gateway.alive())
+
+    def test_gateway_contract_stop_kills_and_reaps_after_timeout(self):
+        proc = self.spawn.return_value
+        proc.poll.return_value = None
+        proc.wait.side_effect = [ctrl.subprocess.TimeoutExpired(cmd=str(self.binary), timeout=2), -9]
+        self.gateway.start()
+
+        self.gateway.stop(timeout=2)
+
+        self.assertEqual(proc.method_calls, [
+            call.poll(), call.terminate(), call.wait(2), call.kill(), call.wait(timeout=10),
+        ])
+        self.assertIsNone(self.gateway.proc)
+        self.assertFalse(self.gateway.alive())
 
 
 class ConsoleTests(unittest.TestCase):
@@ -97,6 +203,22 @@ class ConsoleTests(unittest.TestCase):
             ):
                 self.assertEqual(self.console.status()["accounts"][0]["quota"]["batches"], expected)
 
+    def test_account_view_passes_reserve_blocked(self):
+        # 变频方案：保护线暂扣状态透传到账号视图，供前端显示「保护线暂扣」徽章。
+        # 与 edition/state 同级身份字段：快照过期仍透传（新鲜度门禁只作用于 creditBatches）
+        now = time.time()
+        account = {"path": "workbuddy.json", "quotaKnown": True, "quotaExpireAt": now + 3600}
+        for updated, details, expected_blocked in (
+            (now, {"reserveBlocked": True}, True),
+            (now, {}, False),
+            (now - 60, {"reserveBlocked": True}, True),
+        ):
+            with self.subTest(details=details), patch.object(
+                self.console, "_status_doc", return_value={"updatedAt": updated, "accounts": [account | details]}
+            ):
+                row = self.console.status()["accounts"][0]
+                self.assertEqual(row["reserveBlocked"], expected_blocked)
+
     def test_account_auto_checkin_overrides_legacy_default_and_survives_move(self):
         from console_routes import dispatch_console_api
 
@@ -120,17 +242,64 @@ class ConsoleTests(unittest.TestCase):
 
     def test_failed_scheduling_write_preserves_previous_config(self):
         for setter, path, initial, update, expected in (
-            (self.console.set_reserve, self.console.reserves_path, 25, 30, 25),
-            (self.console.set_pin, self.console.pins_path, True, False, 1),
+            (self.console.set_reserve, self.console.reserves_path, (25,), (30, 40), {"floor": 25.0, "trigger": 25.0}),
+            (self.console.set_pin, self.console.pins_path, (True,), (False,), 1),
         ):
             with self.subTest(path=path.name):
                 name = "workbuddy.json"
-                setter(name, initial)
+                setter(name, *initial)
                 with patch.object(ctrl.os, "fsync", side_effect=OSError("disk full")):
                     with self.assertRaisesRegex(OSError, "disk full"):
-                        setter(name, update)
+                        setter(name, *update)
                 self.assertEqual(json.loads(path.read_bytes()), {name: expected})
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_reserve_hysteresis_params(self):
+        name = "workbuddy.json"
+        # 变频方案：floor=最低保留值，trigger=触发消耗值；trigger < floor 校验拒绝。
+        self.console.set_reserve(name, 21, 28)
+        self.assertEqual(self.console.reserves()[name], {"floor": 21.0, "trigger": 28.0})
+        with self.assertRaisesRegex(ValueError, "触发消耗值不能低于最低保留值"):
+            self.console.set_reserve(name, 30, 20)
+        with self.assertRaisesRegex(ValueError, "最低保留值必须是非负数字"):
+            self.console.set_reserve(name, -1)
+        # trigger 缺省 = floor（无滞回）；旧格式纯数字读回为无滞回参数。
+        self.console.set_reserve(name, 50)
+        self.assertEqual(self.console.reserves()[name], {"floor": 50.0, "trigger": 50.0})
+        self.console.reserves_path.write_text(json.dumps({"legacy.json": 25}), encoding="utf-8")
+        self.assertEqual(self.console.reserves()["legacy.json"], {"floor": 25.0, "trigger": 25.0})
+        # 批量应用校验与逐账号写入一致。
+        (ctrl.ROOT / name).write_text("{}", encoding="utf-8")
+        count = self.console.set_reserve_all(21, 28)
+        expected = [p.name for p in ctrl.ROOT.glob("workbuddy*.json")
+                    if p.is_file() and p.name != "workbuddy-status.json"]
+        self.assertEqual(count, len(expected))
+        self.assertEqual(self.console.reserves()[name], {"floor": 21.0, "trigger": 28.0})
+
+    def test_reserve_batch_write_failure_preserves_whole_previous_config(self):
+        for name in ("workbuddy.json", "workbuddy2.json"):
+            (self.root / name).write_text("{}")
+        original = {
+            "workbuddy.json": {"floor": 10.0, "trigger": 20.0},
+            "workbuddy2.json": {"floor": 30.0, "trigger": 40.0},
+        }
+        path = self.console.reserves_path
+        path.write_text(json.dumps(original))
+        real_atomic = ctrl.atomic
+        calls = []
+
+        def fail_when_second_account_is_updated(target, payload):
+            document = json.loads(payload)
+            calls.append(document)
+            if document["workbuddy2.json"]["floor"] == 91:
+                raise OSError("disk full")
+            real_atomic(target, payload)
+
+        with patch.object(ctrl, "atomic", side_effect=fail_when_second_account_is_updated):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.console.set_reserve_all(91, 99)
+        self.assertEqual(json.loads(path.read_text()), original)
+        self.assertEqual(len(calls), 1)
 
     def test_existing_blank_token_fails_closed(self):
         token = self.web / "bridge.token"
@@ -181,10 +350,36 @@ class ConsoleTests(unittest.TestCase):
         ):
             self.assertEqual(self.console.model_catalog(), [{"id": "ok", "context_length": 8192}])
 
+    def test_gateway_routes_serve_output_to_container_without_opening_legacy_log(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        legacy = logs / "stdout.log"
+        legacy.symlink_to(self.root / "missing.log")
+        proc = Mock()
+        proc.poll.return_value = 0
+        with patch.object(ctrl.subprocess, "run"), patch.object(ctrl.subprocess, "Popen", return_value=proc) as spawn:
+            gw = ctrl.Gateway()
+            try:
+                gw.start()
+                self.assertIsNone(spawn.call_args.kwargs.get("stdout"))
+                self.assertEqual(spawn.call_args.kwargs["stderr"], ctrl.subprocess.STDOUT)
+                self.assertFalse(legacy.exists(), "must not follow the old log path")
+            finally:
+                gw.stop()
+
+    def test_startup_preserves_legacy_gateway_stdout(self):
+        logs = self.root / "logs"
+        logs.mkdir()
+        legacy = logs / "stdout.log"
+        content = b"X" * 24 + b"retained"
+        legacy.write_bytes(content)
+        boot.trim_logs(self.root, keep_bytes=8)
+        self.assertEqual(legacy.read_bytes(), content)
+
     def test_supervisor_backs_off_when_new_children_exit_immediately(self):
         gw = ctrl.Gateway.__new__(ctrl.Gateway)
         crashed = SimpleNamespace(poll=lambda: 1, returncode=1)
-        gw.proc, gw._log, gw._lock, gw._shutdown = crashed, None, threading.Lock(), False
+        gw.proc, gw._lock, gw._shutdown = crashed, threading.Lock(), False
         delays = []
 
         def spawn():
@@ -356,6 +551,61 @@ class ConsoleTests(unittest.TestCase):
         self.assertFalse(first.is_alive())
         self.assertFalse(second.get("ok", True))
         self.assertIn("已有一次刷新", second["error"])
+        self.assertFalse(self.console._usage_lock.locked())
+
+    def test_usage_snapshot_override_pins_path_without_legacy_fallback(self):
+        # WB_USAGE_SNAPSHOT 显式指定后只读该文件：首选快照损坏时绝不回落到旧版快照
+        override = self.root / "pinned-snapshot.json"
+        override.write_text("{corrupted", encoding="utf-8")
+        (self.web / "usage_snapshot.json").write_text(json.dumps({"kpi": {"cost": 1}, "days": []}))
+        with patch.dict(ctrl.os.environ, {"WB_USAGE_SNAPSHOT": str(override)}):
+            console = ctrl.Controller(SimpleNamespace(version="test", alive=lambda: True))
+        result = console.usage_snapshot()
+        self.assertFalse(result["available"])
+        self.assertIn("暂时无法读取", result["hint"])
+
+    def test_usage_snapshot_override_missing_reports_no_data(self):
+        # 显式指定但文件缺失 = 「尚未生成」提示，与损坏提示可区分，且旧版快照不会被读取
+        missing = self.root / "pinned-snapshot.json"
+        (self.web / "usage_snapshot.json").write_text(json.dumps({"kpi": {"cost": 1}, "days": []}))
+        with patch.dict(ctrl.os.environ, {"WB_USAGE_SNAPSHOT": str(missing)}):
+            console = ctrl.Controller(SimpleNamespace(version="test", alive=lambda: True))
+        result = console.usage_snapshot()
+        self.assertFalse(result["available"])
+        self.assertIn("尚未生成", result["hint"])
+
+    def test_usage_refresh_timeout_keeps_old_snapshot_and_releases_lock(self):
+        (self.web / "usage_snapshot.json").write_text(json.dumps({"kpi": {"cost": 1}, "days": []}))
+        (self.web / "usage_dashboard.html").write_text("previous dashboard", encoding="utf-8")
+        with self._fake_etl_env(), patch.object(ctrl.subprocess, "run",
+                                                side_effect=ctrl.subprocess.TimeoutExpired(cmd="etl", timeout=300)):
+            result = self.console.usage_refresh()
+        self.assertFalse(result["ok"])
+        self.assertIn("超时", result["error"])
+        self.assertEqual(self.console.usage_snapshot()["payload"]["kpi"]["cost"], 1)
+        self.assertEqual((self.web / "usage_dashboard.html").read_text(encoding="utf-8"), "previous dashboard")
+        self.assertEqual(list(self.web.glob(".usage-*")), [])
+        self.assertFalse(self.console._usage_lock.locked())
+
+    def test_usage_refresh_rejects_snapshot_summary_mismatch(self):
+        # ETL 汇总与候选快照请求数不一致时整批拒绝：旧快照/看板不动，临时目录清理，锁释放
+        history = {"kpi": {"requests": 3}, "days": [{"day": "2020-01-01", "req": 3}]}
+        (self.web / "usage_snapshot.json").write_text(json.dumps(history))
+        (self.web / "usage_ledger.db").touch()
+
+        def mismatch_run(argv, env, **kwargs):
+            Path(env["WB_USAGE_SNAPSHOT"]).write_text(json.dumps(
+                {"kpi": {"requests": 7}, "days": [{"day": "2026-12-05", "req": 7}]}))
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"total_requests": 5}), stderr="")
+
+        stderr = io.StringIO()
+        with self._fake_etl_env(), patch.object(ctrl.subprocess, "run", side_effect=mismatch_run), \
+                patch.object(sys, "stderr", stderr):
+            result = self.console.usage_refresh()
+        self.assertFalse(result["ok"])
+        self.assertIn("用量快照与刷新结果不一致", stderr.getvalue())
+        self.assertEqual(self.console.usage_snapshot()["payload"], history)
+        self.assertEqual(list(self.web.glob(".usage-*")), [])
         self.assertFalse(self.console._usage_lock.locked())
 
     def test_usage_refresh_route_dispatches_to_controller(self):

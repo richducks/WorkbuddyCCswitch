@@ -11,6 +11,13 @@ spec.loader.exec_module(deploy)
 
 
 class InferenceProbeTests(unittest.TestCase):
+    def test_deploy_probe_copy_matches_shared_probe(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(
+            (root / "app/probe.py").read_text(encoding="utf-8"),
+            (root / "skill/scripts/probe.py").read_text(encoding="utf-8"),
+        )
+
     def stream(self, *frames):
         return io.BytesIO(b"".join(b"data: " + frame + b"\n\n" for frame in frames))
 

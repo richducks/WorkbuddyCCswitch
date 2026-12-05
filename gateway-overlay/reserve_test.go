@@ -6,12 +6,19 @@ import (
 	"testing"
 )
 
+func lookupRuleForTest(t *testing.T, name string) reserveRule {
+	t.Helper()
+	reserveConfig.mu.Lock()
+	defer reserveConfig.mu.Unlock()
+	return reserveConfig.ruleForLocked(name)
+}
+
 func TestReserveStoreHotReloadsOnMtimeChange(t *testing.T) {
 	chdirTemp(t)
-	if err := os.WriteFile("reserve.json", []byte(`{"a.json": 120, "nested/b.json": 30, "zero.json": 0}`), 0o600); err != nil {
+	if err := os.WriteFile("reserve.json", []byte(`{"a.json": 120, "nested/b.json": 30, "zero.json": 0, "hv.json": {"floor": 21, "trigger": 28}, "hv-no-trigger.json": {"floor": 21}, "hv-bad.json": {"floor": 21, "trigger": 5}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reserveConfig = &reserveStore{mtime: -2, reserves: map[string]float64{}}
+	reserveConfig = &reserveStore{mtime: -2, reserves: map[string]reserveRule{}, blocked: map[string]bool{}}
 	if got := reserveFor("a.json"); got != 120 {
 		t.Fatalf("a.json reserve = %v, want 120", got)
 	}
@@ -27,6 +34,17 @@ func TestReserveStoreHotReloadsOnMtimeChange(t *testing.T) {
 	if got := reserveFor("c.json"); got != defaultReserve {
 		t.Fatalf("c.json reserve = %v, want %v", got, defaultReserve)
 	}
+	// 变频格式：floor/trigger 各自生效。
+	if rule := lookupRuleForTest(t, "hv.json"); rule.floor != 21 || rule.trigger != 28 {
+		t.Fatalf("hv.json rule = %+v, want floor 21 trigger 28", rule)
+	}
+	// 缺省 trigger 视为 floor（无滞回）；trigger 低于 floor 时按 floor 处理。
+	if rule := lookupRuleForTest(t, "hv-no-trigger.json"); rule.floor != 21 || rule.trigger != 21 {
+		t.Fatalf("hv-no-trigger.json rule = %+v, want floor=trigger=21", rule)
+	}
+	if rule := lookupRuleForTest(t, "hv-bad.json"); rule.floor != 21 || rule.trigger != 21 {
+		t.Fatalf("hv-bad.json rule = %+v, want trigger clamped to floor 21", rule)
+	}
 	// 文件消失后配置清空，回到默认值。
 	if err := os.Remove("reserve.json"); err != nil {
 		t.Fatal(err)
@@ -41,7 +59,7 @@ func TestReserveBlockedSkipsAccountBelowReserve(t *testing.T) {
 	if err := os.WriteFile("reserve.json", []byte(`{"a.json": 120, "zero.json": 0}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reserveConfig = &reserveStore{mtime: -2, reserves: map[string]float64{}}
+	reserveConfig = &reserveStore{mtime: -2, reserves: map[string]reserveRule{}, blocked: map[string]bool{}}
 
 	if reserveBlocked(nil) {
 		t.Fatal("nil account must not block")
@@ -77,5 +95,38 @@ func TestReserveBlockedSkipsAccountBelowReserve(t *testing.T) {
 	unlimited := &Account{Path: "a.json", QuotaKnown: true, QuotaUnlimited: true, QuotaRemaining: 50}
 	if reserveBlocked(unlimited) {
 		t.Fatal("quota unlimited must not block")
+	}
+}
+
+// 变频滞回：跌破 floor 暂扣，灰区维持上一状态，补回到 trigger 解除（空调式启停）。
+func TestReserveBlockedHysteresis(t *testing.T) {
+	chdirTemp(t)
+	if err := os.WriteFile("reserve.json", []byte(`{"a.json": {"floor": 21, "trigger": 28}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reserveConfig = &reserveStore{mtime: -2, reserves: map[string]reserveRule{}, blocked: map[string]bool{}}
+	acc := func(remaining float64) *Account {
+		return &Account{Path: "a.json", QuotaKnown: true, QuotaRemaining: remaining}
+	}
+	if reserveBlocked(acc(30)) {
+		t.Fatal("remaining >= trigger 28 must not block")
+	}
+	if reserveBlocked(acc(25)) {
+		t.Fatal("gray band must keep previous state (not blocked)")
+	}
+	if !reserveBlocked(acc(20)) {
+		t.Fatal("remaining < floor 21 must block")
+	}
+	if !reserveBlocked(acc(25)) {
+		t.Fatal("gray band must keep previous state (still blocked, hysteresis)")
+	}
+	if !reserveBlocked(acc(21)) {
+		t.Fatal("remaining == floor 21 must stay blocked (resume needs trigger)")
+	}
+	if reserveBlocked(acc(28)) {
+		t.Fatal("remaining >= trigger 28 must unblock")
+	}
+	if reserveBlocked(acc(25)) {
+		t.Fatal("gray band after unblock must stay unblocked")
 	}
 }

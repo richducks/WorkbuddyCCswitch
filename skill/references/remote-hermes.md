@@ -82,6 +82,7 @@ hermes config set --force providers.workbuddy '{
 | 现象 | 处理 |
 |---|---|
 | `verify` 报容器不 healthy | `docker compose logs` 看启动日志；确认 `.env` UID/GID 对 `data/` 有写权限 |
-| 网页 401 但密码正确 | 控制台只有账号密码登录（初始 admin/123456，改过即新密码）；隧道端口 ≠ 容器端口，别混用 |
+| 网页登录后跳到修改密码页 | `admin` 使用回环启动生成的初始密码登录后，先完成改密。初始密码在服务器的 `data/web/permissions-bootstrap` 第一行 |
+| 网页 401 | 使用已设置的管理密码重新登录，并核对浏览器访问的是本地 SSH 转发端口 |
 | Hermes 连 8317 超时 | 隧道没起或服务器侧端口改过；先 `curl http://127.0.0.1:18317/v1/models -H "Authorization: Bearer <key>"` 分辨本地/服务器问题 |
 | clone 报权限 | 私库需要 GitHub 凭据：`gh auth status`、部署 token 或 SSH key |
