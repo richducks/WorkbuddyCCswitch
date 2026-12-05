@@ -44,7 +44,7 @@
 | S1-04 | P1 | 候选完成（已提交 `23f71f3`） | 三协议 HTTP/终止 SSE 错误契约与每派发重试预算已接线（`error-contract-wiring.patch`）；固定树 `747df3d6` 工程复审确认文档与实现逐条相符。未部署。 |
 | S1-05 | P1 | 候选完成（已提交 `23f71f3`） | `/mcp` 分块转发、断连取消及可重试 429；预留配置（旧版纯数字映射 floor=trigger、批量单锁一次原子替换）及批量确认弹窗修复（混合值不再误报清零）随候选提交；固定树独立工程/产品复审均 PASS。未部署。 |
 | S1-06 | P1 | 候选完成（已提交 `23f71f3`） | Docker 轮转（local 20m×3）、磁盘监控与 webhook 不落 URL/正文/异常随候选提交；断网合成环境验证日志保留边界与启动日志脱敏。未部署、未验证真实上游响应。 |
-| S2-01 | P1 | 进行中（usage、gateway 已拆并提交） | 下一子项：accounts；media 待办。拆分前后复用同一套行为测试 |
+| S2-01 | P1 | 已合入 main（2026-12-05 merge `211d953`，含凭据到期/在线状态/继续扫码移植 `b10139a`） | 下一子项：accounts 拆分；media 待办；独立复审与生产部署门禁未放行 |
 | S2-02 | P1 | 待办 | /api/v1 契约 + 类型生成 + 旧客户端兼容 |
 | S2-03 | P2 | 待办 | 补丁清单归档 |
 | S3-01..S3-05 | P1-P3 | 待办 | Vue Web → Tauri → 移动 → 小程序（P1 的 S3-01/S3-02 先行） |
@@ -306,6 +306,14 @@
 - **门禁证据：** 最终候选 `scripts/verify.py python frontend compose browser` 退出 0：Python 270/270、总覆盖率 82%（`app/services/gateway.py` 88%）、旧版 JS 语法、基础/HTTPS/合成恢复 Compose 和 Chrome 360/768/1440 px 均通过。隔离 scratch `ccswitchwb-s201-gateway-parity.HPv4emBI/` 留存 `baseline.log`、`first-candidate.log`、`fixed-candidate.log`、`verified-exit.log`。首轮最终候选的外围日志筛查曾把合成网络夹具的 traceback 当成门禁失败；复验单独记录验证命令退出码，不以筛查脚本代替门禁。
 - **执行记录：** 首次提取由 WorkBuddy CLI 只读给出方案，Hermes 写入候选，偏离本文件约定的实现分工。复核修正由 WorkBuddy CLI 在干净的临时快照中完成，Hermes 核对差异、移植并验收。后续子项须由 CLI 执行实际代码改动，不能用只读方案代替。
 - **状态、风险与回滚：** Gateway 子项代码提交 `ea6f5d7`，未推送；主工作树状态、工作差异及暂存差异指纹未变。未重新构建候选镜像或验证真实 Go 网关启动/上游；未操作生产服务、配置或数据。撤销本子项用 `git revert ea6f5d7`，保留 usage 迁移；无需数据或配置回滚。S2-01 仍进行中，接续 accounts 刻画和提取，随后处理 media。
+
+### S2-01 合入 main 与生产功能移植（2026-12-05，主会话执行）
+
+- **合并：** merge `211d953`（--no-ff；console_routes/controller/index 三处冲突取分支重构版）。合并前全量备份分支 `backup/pre-s2-01-dirty-20261205`；已部署生产的「凭据到期/在线状态/继续扫码」原样代码先行提交 `21f660b` 保溯源。
+- **移植：** `b10139a` 把生产功能移植到重构后分层——`controller.py` summary 新增 `credentialExpireAt`/`credExpiry`/`liveness`/`nickname`；`add_account` 支持 `file` 参数（离线账号继续扫码写回原文件）；`console_routes.py` `/api/accounts` 透传 file；`index.html` 登录态至列（≤3 天黄/过期红）、在线状态圆点（online/offline/unknown，网关 10 分钟周期凭据探测）、继续扫码确认流、微信昵称徽章、credExpiry 横幅。`/api/reserve/all` 保持分支版校验（floor 必填，与 `_reserve_rule` 语义一致；前端始终同传两值，无可见差异）。
+- **验证：** Go targeted + linux/amd64 构建 OK（growth.go/liveness.go/growth.patch 合并态首次同编译）；隔离 venv `verify.py python frontend compose` 退出 0：Python 270/270、覆盖率 82%、旧 JS 语法、基础/HTTPS/合成恢复 Compose 全过。
+- **环境状态：** 生产 18080 冻结未动（部署待用户授权）；演示 28180 运行中；QA 28080 未动。cron 已重建（每 2h 自动推进，额度门控 EXHAUSTED/UNKNOWN 即停）。
+- **回滚：** `git revert b10139a` 撤移植；`git revert -m 1 211d953` 撤合并。
 
 ## 终止说明
 
