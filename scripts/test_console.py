@@ -11,12 +11,118 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 boot = importlib.import_module("boot")
 ctrl = importlib.import_module("controller")
+
+
+class GatewayContractTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.web = self.root / "web"
+        self.web.mkdir()
+        self.binary = self.root / "gateway-fixture"
+        self.port = 19317
+        self.spawn = Mock()
+        for stub in (
+            patch.multiple(ctrl, ROOT=self.root, WEB_DATA=self.web, BIN=self.binary, GW_PORT=self.port),
+            patch.object(ctrl, "os", SimpleNamespace(environ={"GATEWAY_TEST_ENV": "fixture"})),
+            patch.multiple(ctrl.subprocess, run=Mock(return_value=SimpleNamespace(stdout="fixture\n")), Popen=self.spawn),
+        ):
+            stub.start()
+            self.addCleanup(stub.stop)
+        self.gateway = ctrl.Gateway()
+
+    def test_gateway_contract_resolves_replaced_subprocess_at_each_operation(self):
+        class ReplacementTimeoutExpired(Exception):
+            pass
+
+        # If the original module is used, setUp's guard returns an exited process.
+        self.spawn.return_value.poll.return_value = 0
+        version_api = SimpleNamespace(run=Mock(return_value=SimpleNamespace(stdout="replacement version\n")))
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = [ReplacementTimeoutExpired(), -9]
+        serve_api = SimpleNamespace(Popen=Mock(return_value=proc), STDOUT=object(), DEVNULL=object())
+        stop_api = SimpleNamespace(TimeoutExpired=ReplacementTimeoutExpired)
+
+        with self.subTest(operation="version"), patch.object(ctrl, "subprocess", version_api):
+            gateway = ctrl.Gateway()
+            version_api.run.assert_called_once_with(
+                [str(self.binary), "version"], cwd=self.root, capture_output=True,
+                text=True, check=True, timeout=10,
+            )
+            self.assertEqual(gateway.version, "replacement version")
+
+        with self.subTest(operation="serve"), patch.object(ctrl, "subprocess", serve_api):
+            gateway.start()
+            serve_api.Popen.assert_called_once()
+            args, kwargs = serve_api.Popen.call_args
+            self.assertEqual(args, ([str(self.binary), "serve", "-addr", "0.0.0.0", "-port", str(self.port)],))
+            self.assertIs(kwargs["stderr"], serve_api.STDOUT)
+            self.assertIs(kwargs["stdin"], serve_api.DEVNULL)
+
+        with self.subTest(operation="stop"), patch.object(ctrl, "subprocess", stop_api):
+            gateway.stop(timeout=2)
+            self.assertEqual(proc.method_calls, [
+                call.poll(), call.terminate(), call.wait(2), call.kill(), call.wait(timeout=10),
+            ])
+            self.assertIsNone(gateway.proc)
+
+    def test_gateway_contract_consumes_preserve_marker_on_first_spawn(self):
+        marker = self.web / ".preserve-checkin-once"
+        marker.touch()
+        first = Mock()
+        first.poll.return_value = None
+        self.spawn.side_effect = [first, Mock()]
+
+        self.gateway.start()
+        self.assertFalse(marker.exists())
+        first.poll.return_value = 1
+        self.gateway.start()
+        self.assertFalse(marker.exists())
+
+        command = [str(self.binary), "serve", "-addr", "0.0.0.0", "-port", str(self.port)]
+        options = {"cwd": self.root, "stderr": ctrl.subprocess.STDOUT, "stdin": ctrl.subprocess.DEVNULL}
+        env = {
+            "GATEWAY_TEST_ENV": "fixture",
+            "WB_MANUAL_CHECKIN_SOCKET": str(self.web / "manual-checkin.sock"),
+            "WB_AUTO_CHECKIN_DISABLED_FILE": str(self.web / "auto-checkin.disabled"),
+        }
+        self.assertEqual(self.spawn.call_args_list, [
+            call(command, **options, env={**env, "WB_PRESERVE_CHECKIN_SCHEDULE": "1"}),
+            call(command, **options, env=env),
+        ])
+
+    def test_gateway_contract_start_keeps_live_process(self):
+        proc = self.spawn.return_value
+        proc.poll.return_value = None
+
+        self.gateway.start()
+        self.gateway.start()
+
+        self.spawn.assert_called_once()
+        self.assertIs(self.gateway.proc, proc)
+        self.assertTrue(self.gateway.alive())
+
+    def test_gateway_contract_stop_kills_and_reaps_after_timeout(self):
+        proc = self.spawn.return_value
+        proc.poll.return_value = None
+        proc.wait.side_effect = [ctrl.subprocess.TimeoutExpired(cmd=str(self.binary), timeout=2), -9]
+        self.gateway.start()
+
+        self.gateway.stop(timeout=2)
+
+        self.assertEqual(proc.method_calls, [
+            call.poll(), call.terminate(), call.wait(2), call.kill(), call.wait(timeout=10),
+        ])
+        self.assertIsNone(self.gateway.proc)
+        self.assertFalse(self.gateway.alive())
 
 
 class ConsoleTests(unittest.TestCase):

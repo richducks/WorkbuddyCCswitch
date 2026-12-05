@@ -28,6 +28,7 @@ from pathlib import Path
 from checkin import LABELS as CHECKIN_LABELS, atomic, candidates, day, lock, snapshot
 from manual_checkin import request_manual_checkin
 from provider_registry import ProviderRegistry
+from services.gateway import GatewayService, GatewaySettings
 from services.usage import UsageService
 
 BJ = timezone(timedelta(hours=8))
@@ -263,85 +264,15 @@ def expiry_windows(accounts: list[dict], now: float | None = None) -> dict:
     return {**out, "earliestAt": earliest}
 
 
-class Gateway:
-    """Owns the single `serve` child process; a supervisor restarts it on crash."""
+class Gateway(GatewayService):
+    """Keep the no-argument constructor and resolve controller settings at use time."""
 
     def __init__(self) -> None:
-        self.proc: subprocess.Popen | None = None
-        self._lock = threading.Lock()
-        self._shutdown = False
-        self.version = "unknown"
-        try:
-            out = subprocess.run([str(BIN), "version"], cwd=ROOT, capture_output=True,
-                                 text=True, check=True, timeout=10).stdout.strip()
-            self.version = out.splitlines()[-1] if out else "unknown"
-        except Exception:
-            pass
-
-    def _spawn(self) -> None:
-        env = {**os.environ, "WB_MANUAL_CHECKIN_SOCKET": str(WEB_DATA / "manual-checkin.sock"),
-               "WB_AUTO_CHECKIN_DISABLED_FILE": str(WEB_DATA / AUTO_DISABLED_FILE)}
-        preserve = WEB_DATA / ".preserve-checkin-once"
-        try:
-            preserve.unlink()
-        except FileNotFoundError:
-            pass
-        else:
-            env["WB_PRESERVE_CHECKIN_SCHEDULE"] = "1"
-        # Only serve inherits the container log stream; account login captures QR output separately.
-        self.proc = subprocess.Popen(
-            [str(BIN), "serve", "-addr", "0.0.0.0", "-port", str(GW_PORT)],
-            cwd=ROOT, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, env=env,
+        super().__init__(
+            settings=lambda: GatewaySettings(BIN, ROOT, WEB_DATA, GW_PORT, AUTO_DISABLED_FILE),
+            environ=lambda: os.environ,
+            process_api=lambda: subprocess,
         )
-
-    def start(self) -> None:
-        with self._lock:
-            if self.proc is not None and self.proc.poll() is None:
-                return
-            self._spawn()
-
-    def supervise(self, poll_seconds: int = 5) -> None:
-        """Restart the gateway child if it dies; back off if restarts keep failing."""
-        delay = poll_seconds
-        while not self._shutdown:
-            time.sleep(delay)
-            if self._shutdown:
-                break
-            with self._lock:
-                if self._shutdown:
-                    return
-                if self.proc is None or self.proc.poll() is None:
-                    delay = poll_seconds
-                    continue
-                print(f"[boot] 网关进程意外退出（退出码 {self.proc.returncode}），正在重启", flush=True)
-                try:
-                    self._spawn()
-                except OSError as exc:
-                    print(f"[boot] 网关重启失败：{type(exc).__name__}: {exc}", flush=True)
-                # A successful Popen is not recovery; reset only after a live poll.
-                delay = min(delay * 2, max(poll_seconds, 30))
-
-    def stop(self, timeout: int = 20) -> None:
-        with self._lock:
-            self._shutdown = True
-            proc, self.proc = self.proc, None
-            if proc is None:
-                return
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=10)
-
-    def alive(self) -> bool:
-        proc = self.proc
-        return proc is not None and proc.poll() is None
-
-    def shutdown(self) -> None:
-        self.stop()
 
 
 class LoginSession:
