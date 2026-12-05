@@ -44,7 +44,7 @@
 | S1-04 | P1 | 候选完成（已提交 `23f71f3`） | 三协议 HTTP/终止 SSE 错误契约与每派发重试预算已接线（`error-contract-wiring.patch`）；固定树 `747df3d6` 工程复审确认文档与实现逐条相符。未部署。 |
 | S1-05 | P1 | 候选完成（已提交 `23f71f3`） | `/mcp` 分块转发、断连取消及可重试 429；预留配置（旧版纯数字映射 floor=trigger、批量单锁一次原子替换）及批量确认弹窗修复（混合值不再误报清零）随候选提交；固定树独立工程/产品复审均 PASS。未部署。 |
 | S1-06 | P1 | 候选完成（已提交 `23f71f3`） | Docker 轮转（local 20m×3）、磁盘监控与 webhook 不落 URL/正文/异常随候选提交；断网合成环境验证日志保留边界与启动日志脱敏。未部署、未验证真实上游响应。 |
-| S2-01 | P1 | 进行中（usage 已拆，行为不变） | Controller 服务化拆分（行为测试先行） |
+| S2-01 | P1 | 进行中（usage、gateway 已拆并提交） | 下一子项：accounts；media 待办。拆分前后复用同一套行为测试 |
 | S2-02 | P1 | 待办 | /api/v1 契约 + 类型生成 + 旧客户端兼容 |
 | S2-03 | P2 | 待办 | 补丁清单归档 |
 | S3-01..S3-05 | P1-P3 | 待办 | Vue Web → Tauri → 移动 → 小程序（P1 的 S3-01/S3-02 先行） |
@@ -298,6 +298,14 @@
 - **验证：** 迁移后同一 4 条断言 OK、全量 `test_console.py` 42/42 OK；统一门禁 `scripts/verify.py python` 退出 0：`pip check` 通过，266 项测试（90.5 秒）全过，总覆盖率 82%，其中 `app/services/usage.py` 98%、`controller.py` 80%。
 - **提交：** 门禁满足后单里程碑提交 `3967bd2`（"S2-01: extract usage snapshot service from controller with behavior parity tests"），不 push。
 - **状态、剩余门禁与回滚：** S2-01 其余服务拆分（gateway/accounts/media 等）未开始；本轮候选未做独立工程/产品复审；生产部署门禁维持原状（未授权、未部署）。撤销本轮仅需 `git revert 3967bd2`（恢复 `9a604f3`）；无数据、配置或生产运行态变更。
+
+### S2-01：Gateway 生命周期提取（2026-12-05，隔离工作树）
+
+- **范围与兼容：** 在 `refactor/s2-01-controller-services` 以 `2036da1` 为基线。`app/services/gateway.py` 接管版本探测、启动、监护退避、关闭和子进程回收；`controller.Gateway()` 保留无参构造与原调用面。配置、环境和子进程模块仍在使用时取值；一次性保留签到计划标记的消费顺序不变。不改 Go 网关、路由、部署配置或数据格式。
+- **刻画与复核：** 拆分前先通过 3 项 Gateway 刻画（标记只消费一次、活进程不重启、终止超时后强杀并回收）。首轮独立复核 `deleg_c6a531d0` 发现整体替换 `controller.subprocess` 时首版候选会绕过替换对象；补测覆盖版本探测、`Popen` 和 `TimeoutExpired`，旧基线通过、首版候选 3 个子断言失败、修复后通过。最终同组控制台用例在旧基线和候选均 46/46。二次独立复核 `deleg_9ca38a3a` 绑定最终三文件 Git blob，4/4 契约测试通过，无真实网关进程启动、无未解决发现。
+- **门禁证据：** 最终候选 `scripts/verify.py python frontend compose browser` 退出 0：Python 270/270、总覆盖率 82%（`app/services/gateway.py` 88%）、旧版 JS 语法、基础/HTTPS/合成恢复 Compose 和 Chrome 360/768/1440 px 均通过。隔离 scratch `ccswitchwb-s201-gateway-parity.HPv4emBI/` 留存 `baseline.log`、`first-candidate.log`、`fixed-candidate.log`、`verified-exit.log`。首轮最终候选的外围日志筛查曾把合成网络夹具的 traceback 当成门禁失败；复验单独记录验证命令退出码，不以筛查脚本代替门禁。
+- **执行记录：** 首次提取由 WorkBuddy CLI 只读给出方案，Hermes 写入候选，偏离本文件约定的实现分工。复核修正由 WorkBuddy CLI 在干净的临时快照中完成，Hermes 核对差异、移植并验收。后续子项须由 CLI 执行实际代码改动，不能用只读方案代替。
+- **状态、风险与回滚：** Gateway 子项代码提交 `ea6f5d7`，未推送；主工作树状态、工作差异及暂存差异指纹未变。未重新构建候选镜像或验证真实 Go 网关启动/上游；未操作生产服务、配置或数据。撤销本子项用 `git revert ea6f5d7`，保留 usage 迁移；无需数据或配置回滚。S2-01 仍进行中，接续 accounts 刻画和提取，随后处理 media。
 
 ## 终止说明
 
