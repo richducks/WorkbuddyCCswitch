@@ -248,6 +248,40 @@ class MediaMcpTests(unittest.TestCase):
         body.close()
         self.assert_followup_succeeds("closing an unused body must release the slot exactly once")
 
+    def test_close_media_response_releases_gate_despite_double_close_failure(self):
+        """response/conn 关闭都失败时，闸门仍恰好释放一次（清理语义在拆分后保持）。"""
+        gate = Mock()
+        response = Mock()
+        response.close.side_effect = OSError("response close failed")
+        conn = Mock()
+        conn.close.side_effect = OSError("conn close failed")
+        watch = Mock()
+        with self.assertRaises(OSError):
+            ctrl.close_media_response(conn, response, gate, watch)
+        response.close.assert_called_once()
+        conn.close.assert_called_once()
+        gate.release.assert_called_once()
+        watch.close.assert_called_once()
+
+    def test_mcp_falls_back_to_server_key_when_forward_auth_is_empty(self):
+        """空 Authorization 转发值被丢弃并回退到服务端密钥；其余头照常透传。"""
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        config = Path(work.name) / "synthetic-config.json"
+        server_key = "synthetic-server-key-not-a-real-secret"
+        config.write_text(json.dumps({"api_key": server_key}), encoding="utf-8")
+        self.upstream.plan = json_plan()
+        with patch.dict(os.environ, {"WB2API_CONFIG": str(config)}):
+            status, body, _ = self.call(forward_headers={"Authorization": "",
+                                                         "Accept": "text/event-stream"})
+        self.assertEqual(status, 200)
+        list(body)
+        method, path, seen = self.upstream.requests[0]
+        seen = {name.lower(): value for name, value in seen.items()}
+        self.assertEqual((method, path), ("POST", "/mcp"))
+        self.assertEqual(seen.get("authorization"), "Bearer " + server_key)
+        self.assertEqual(seen.get("accept"), "text/event-stream")
+
     def test_sse_body_is_forwarded_chunk_by_chunk_before_completion(self):
         chunks = [b"event: message\ndata: {\"n\":1}\n\n", b"event: message\ndata: {\"n\":2}\n\n",
                   b"event: message\ndata: {\"n\":3}\n\n"]
