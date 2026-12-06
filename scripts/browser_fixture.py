@@ -39,7 +39,7 @@ def create_fixture_app(state: Path, *, bootstrap_password: str | None = None):
         for index, (filename, reserve) in enumerate(reserves.items(), 1):
             accounts.append({
                 "file": filename, "label": f"S0 fixture {index}", "loaded": True,
-                "edition": "plus", "state": "healthy", "checkinOnly": False, "reserveBlocked": False,
+                "edition": "plus", "state": "active", "checkinOnly": False, "reserveBlocked": False,
                 "quota": {"known": True, "remaining": 100, "total": 200,
                           "reserve": reserve["floor"], "trigger": reserve["trigger"]},
                 "checkin": {"status": "success", "label": "已签到"},
@@ -54,12 +54,25 @@ def create_fixture_app(state: Path, *, bootstrap_password: str | None = None):
         gateway=SimpleNamespace(alive=lambda: True),
         status=status,
         usage_snapshot=lambda: {"available": False, "hint": "S0 fixture: no usage data"},
+        # 新入口 /v2/ 的刷新按钮走 POST /api/usage/refresh（需 CSRF + usage_refresh 能力），fixture 不跑 ETL。
+        usage_refresh=lambda: {
+            "ok": True, "summary": {"new_rows": 0, "gateway_new_rows": 0, "total_requests": 0},
+            "snapshot": {"available": False, "hint": "S0 fixture: no usage data"},
+        },
         media_status=lambda: {"reachable": False, "healthy": 0, "total": 0},
         provider_registry=SimpleNamespace(list=list),
         set_reserve=set_reserve,
         set_reserve_all=set_reserve_all,
     )
-    return build_permissions_app(controller, state, bootstrap_password=bootstrap_password, bind_ip="127.0.0.1")
+    app = build_permissions_app(controller, state, bootstrap_password=bootstrap_password, bind_ip="127.0.0.1")
+    viewer_password = os.environ.get("WB_FIXTURE_VIEWER_PASSWORD")
+    if viewer_password:
+        # 只读角色账号：验证 /v2/ 按 capabilities 隐藏写入口、服务端对写请求仍 403。
+        with app.app_context():
+            sm = app.appbuilder.sm
+            assert sm.add_user("viewer", "E2E", "Viewer", "viewer@example.invalid",
+                               sm.find_role("WorkBuddy Read Only"), password=viewer_password)
+    return app
 
 
 def main():

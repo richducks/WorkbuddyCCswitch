@@ -11,10 +11,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGES = ((".", "workbuddy-hermes-stack:s0-verify"), ("wb2api-panel", "wb2api-panel:s0-verify"))
+# S3-01 新控制台：pnpm 工作区在 frontend/，vite 构建产物落到 app/static/dist（容器内无 node），随 COPY app/ 进镜像。
+WEB_DIST = ROOT / "app" / "static" / "dist"
 
 
 def run(*command, env=None, input_text=None):
     subprocess.run(command, cwd=ROOT, env=env, input=input_text, text=True, check=True)
+
+
+def require(check, *tools):
+    # 工具缺失要给出可操作的提示，而不是 subprocess 抛出的 FileNotFoundError 路径回显。
+    for tool in tools:
+        if shutil.which(tool) is None:
+            raise SystemExit(f"{check}: required tool unavailable: {tool}")
 
 
 class InlineScripts(HTMLParser):
@@ -38,10 +47,22 @@ class InlineScripts(HTMLParser):
             self.scripts[-1] += data
 
 
+def frontend_build(install=True):
+    """宿主机构建新控制台产物：--frozen-lockfile 保证与 pnpm-lock.yaml 一致，--prefer-offline 优先复用本机 store（可离线）。"""
+    require("frontend", "pnpm")
+    if install:
+        run("pnpm", "--dir", "frontend", "install", "--frozen-lockfile", "--prefer-offline")
+    run("pnpm", "--dir", "frontend", "run", "build")
+    if not (WEB_DIST / "index.html").is_file():
+        raise SystemExit("frontend: build produced no app/static/dist/index.html")
+
+
 def frontend():
     static = ROOT / "app" / "static"
+    # app/static/dist 只存放复制进镜像的构建产物（ESM，不走 node --check），这里只检查手写脚本。
     for path in sorted(static.rglob("*.js")):
-        run("node", "--check", str(path))
+        if "dist" not in path.relative_to(static).parts:
+            run("node", "--check", str(path))
     parser = InlineScripts()
     parser.feed((static / "index.html").read_text(encoding="utf-8"))
     if not parser.scripts:
@@ -49,7 +70,10 @@ def frontend():
     for script in parser.scripts:
         run("node", "--check", input_text=script)
     if (ROOT / "frontend" / "package.json").exists():
+        run("pnpm", "--dir", "frontend", "install", "--frozen-lockfile", "--prefer-offline")
         run("pnpm", "--dir", "frontend", "run", "typecheck")
+        frontend_build(install=False)
+        print("TypeScript workspace OK: typecheck + build (app/static/dist)")
     else:
         print("Legacy JavaScript syntax OK; TypeScript workspace not present (S3-01)")
 
@@ -88,12 +112,17 @@ def compose():
 def browser():
     env = os.environ.copy()
     env.setdefault("WB_VERIFY_PYTHON", sys.executable)
+    # E2E 同时覆盖旧入口 / 与新入口 /v2/，后者需要构建产物；单独跑 browser 时先补构建。
+    if not (WEB_DIST / "index.html").is_file():
+        frontend_build()
     run("npm", "--prefix", "tests/browser", "test", env=env)
 
 
 def images():
     clean_checkout()
     run(sys.executable, "scripts/build_gateway.py")
+    # Dockerfile 的 COPY app/ 原样带上 app/static/dist，与 Go 网关二进制一样先在宿主机构建。
+    frontend_build()
     for context, tag in IMAGES:
         run("docker", "build", "--file", str(Path(context) / "Dockerfile.verify"), "--tag", tag, context)
 

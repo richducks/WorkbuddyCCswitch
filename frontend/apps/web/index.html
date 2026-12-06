@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN" theme-mode="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- 服务端在返回本页时注入会话 CSRF 令牌（与旧入口 meta[name=wb-csrf] 同一机制）；content 留空占位，前端 POST 时读取放入 X-CSRFToken。 -->
+    <meta name="wb-csrf" content="" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Hermes 模型接入控制台</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

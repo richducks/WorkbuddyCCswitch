@@ -10,3 +10,4 @@ README.md
 scripts/selftest.py
 .DS_Store
 wb2api-panel
+**/node_modules

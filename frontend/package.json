@@ -1,0 +1,14 @@
+{
+  "name": "workbuddy-ccswitch-frontend",
+  "private": true,
+  "packageManager": "pnpm@12.15.0",
+  "engines": {
+    "node": ">=22.12.0",
+    "pnpm": ">=12"
+  },
+  "scripts": {
+    "build": "pnpm --filter @wbcc/web build",
+    "dev": "pnpm --filter @wbcc/web dev",
+    "typecheck": "pnpm --filter @wbcc/web typecheck"
+  }
+}

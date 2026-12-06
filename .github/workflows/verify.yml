@@ -10,6 +10,8 @@ on:
 permissions:
   contents: read
 
+# S3-01 起控制台前端为 pnpm 工作区（frontend/）：console 与 images 两个 job 都需要 node 22 + 与
+# frontend/package.json 的 packageManager 一致的 pnpm；产物在宿主机构建后由 Dockerfile 复制进镜像。
 jobs:
   console:
     runs-on: ubuntu-24.04
@@ -24,6 +26,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: npm install --global pnpm@12.15.0
       - run: python -m pip install --no-deps -r requirements-verify.lock
       - run: python scripts/verify.py python frontend compose
       - run: npm --prefix tests/browser ci --ignore-scripts
@@ -56,11 +59,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --global pnpm@12.15.0
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.11'
           cache: false
-      - run: python3 scripts/verify.py images dependencies
+      - run: python scripts/verify.py images dependencies
 
   secrets:
     runs-on: ubuntu-24.04

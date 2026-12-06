@@ -10,7 +10,9 @@ import time
 from ipaddress import IPv4Address
 from pathlib import Path
 
-from flask import Flask, Response, abort, g, jsonify, redirect, render_template_string, request, session, url_for
+from flask import (
+    Flask, Response, abort, g, jsonify, redirect, render_template_string, request, send_from_directory, session, url_for,
+)
 from flask_appbuilder import AppBuilder, IndexView, expose
 from flask_appbuilder.const import AUTH_DB
 from flask_appbuilder.models.sqla.base import SQLA
@@ -28,6 +30,8 @@ from health import HealthProber, register_health_routes
 from controller import Controller, WEB_DATA, private_read, private_write
 
 STATIC = Path(__file__).resolve().parent / "static"
+# S3-01：新控制台（frontend/apps/web）构建产物在宿主机与镜像内的同一落点，由 pnpm --dir frontend run build 生成（vite outDir）。
+WEB_DIST = STATIC / "dist"
 VIEW = "WorkBuddy"
 READ_ONLY = "WorkBuddy Read Only"
 LEGACY_INITIAL_PASSWORD = "123456"
@@ -372,16 +376,47 @@ def build_permissions_app(controller: Controller, web_data: Path, *, bootstrap_p
 
     register_health_routes(app, controller, HealthProber())
 
+    def console_guard(next_url: str):
+        # 旧入口 / 与新入口 /v2/ 共用：登录 + status 权限；未登录交回服务端登录页（按 next 回跳）。
+        if not current_user.is_authenticated or not current_user.is_active:
+            return redirect(url_for("AuthDBView.login", next=next_url))
+        if not allowed("status"):
+            abort(403)
+        return None
+
+    def render_console(path: Path):
+        # 会话 CSRF 令牌注入 meta，前端 POST 时读取放入 X-CSRFToken（同旧入口）。
+        page = path.read_text(encoding="utf-8")
+        return page.replace('name="wb-csrf" content=""', f'name="wb-csrf" content="{generate_csrf()}"', 1)
+
     @app.get("/")
     @app.get("/index.html")
     def console():
-        if not current_user.is_authenticated or not current_user.is_active:
-            return redirect(url_for("AuthDBView.login", next="/"))
-        if not allowed("status"):
-            abort(403)
-        page = (STATIC / "index.html").read_text(encoding="utf-8")
-        page = page.replace('name="wb-csrf" content=""', f'name="wb-csrf" content="{generate_csrf()}"', 1)
-        return page
+        return console_guard("/") or render_console(STATIC / "index.html")
+
+    # S3-01 新控制台（Vue 3 + TS + Vite，TDesign 深色）：旁路入口 /v2/，旧入口保留至对照通过。
+    # 产物由宿主机 pnpm build 生成到 app/static/dist（镜像内无 node，随 COPY app/ 进镜像），
+    # 页面由 Flask 同源提供，Cookie/CSRF/RBAC 与旧入口完全一致，不新增任何 JSON 端点。
+    @app.get("/v2/")
+    @app.get("/v2/index.html")
+    def console_v2():
+        # 先鉴权再检查产物：未登录一律交回登录页，不向匿名请求暴露构建状态。
+        denied = console_guard("/v2/")
+        if denied is not None:
+            return denied
+        page = WEB_DIST / "index.html"
+        if not page.is_file():
+            return abort(404, description="新控制台尚未构建：pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend run build")
+        return render_console(page)
+
+    @app.get("/v2/assets/<path:asset>")
+    def console_v2_asset(asset):
+        # 仅放行 assets/ 下带内容哈希的构建产物；send_from_directory 自带目录穿越防护。
+        # 与页面同权限，避免匿名下载应用包；缓存策略由 after_request 统一 no-store。
+        denied = console_guard("/v2/")
+        if denied is not None:
+            return denied
+        return send_from_directory(WEB_DIST / "assets", asset)
 
     @app.get("/providers.js")
     def provider_script():
