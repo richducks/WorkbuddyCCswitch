@@ -1,0 +1,92 @@
+/* CCswitchWB Design Tokens — 唯一色值来源。
+ * 深色为默认（沿用 index.html 的 theme-mode="dark"），浅色由 data-wb-theme="light" 切换。
+ * 组件库主题由 src/theme.ts 的 themeOverrides 注入，业务样式只读这里的 --wb-* 变量。 */
+:root {
+  color-scheme: dark;
+
+  --wb-bg-page: #0d1117;
+  --wb-bg-container: #161b22;
+  --wb-bg-elevated: #1c2330;
+  --wb-bg-component: #21262d;
+  --wb-bg-hover: #2a313b;
+  --wb-border: #30363d;
+  --wb-border-strong: #3d444d;
+
+  --wb-text-primary: #e6edf3;
+  --wb-text-secondary: #9ea7b3;
+  --wb-text-tertiary: #6e7681;
+
+  --wb-brand: #58a6ff;
+  --wb-brand-hover: #79b8ff;
+  --wb-brand-active: #388bfd;
+  --wb-brand-soft: rgba(88, 166, 255, 0.16);
+
+  --wb-success: #3fb950;
+  --wb-success-soft: rgba(63, 185, 80, 0.16);
+  --wb-warning: #d29922;
+  --wb-warning-soft: rgba(210, 153, 34, 0.16);
+  --wb-danger: #f85149;
+  --wb-danger-soft: rgba(248, 81, 73, 0.16);
+  --wb-info: #58a6ff;
+  --wb-info-soft: rgba(88, 166, 255, 0.16);
+
+  --wb-space-1: 4px;
+  --wb-space-2: 8px;
+  --wb-space-3: 12px;
+  --wb-space-4: 16px;
+  --wb-space-5: 20px;
+  --wb-space-6: 24px;
+  --wb-space-8: 32px;
+
+  --wb-radius-sm: 6px;
+  --wb-radius-md: 8px;
+  --wb-radius-lg: 12px;
+  --wb-radius-pill: 999px;
+
+  --wb-font-xs: 12px;
+  --wb-font-sm: 13px;
+  --wb-font-md: 14px;
+  --wb-font-lg: 20px;
+  --wb-font-xl: 24px;
+
+  --wb-shadow-1: 0 1px 0 rgba(0, 0, 0, 0.3);
+  --wb-shadow-2: 0 6px 16px rgba(0, 0, 0, 0.4);
+  --wb-shadow-3: 0 10px 30px rgba(0, 0, 0, 0.5);
+
+  --wb-motion-fast: 120ms ease;
+  --wb-motion: 180ms ease;
+}
+
+:root[data-wb-theme='light'] {
+  color-scheme: light;
+
+  --wb-bg-page: #ffffff;
+  --wb-bg-container: #ffffff;
+  --wb-bg-elevated: #f6f8fa;
+  --wb-bg-component: #f6f8fa;
+  --wb-bg-hover: #eaeef2;
+  --wb-border: #d0d7de;
+  --wb-border-strong: #8c959f;
+
+  --wb-text-primary: #1f2328;
+  --wb-text-secondary: #59636e;
+  --wb-text-tertiary: #818b98;
+
+  --wb-brand: #0969da;
+  --wb-brand-hover: #0550ae;
+  --wb-brand-active: #0a3069;
+  --wb-brand-soft: rgba(9, 105, 218, 0.1);
+
+  --wb-success: #1a7f37;
+  --wb-success-soft: rgba(26, 127, 55, 0.1);
+  --wb-warning: #9a6700;
+  --wb-warning-soft: rgba(154, 103, 0, 0.1);
+  --wb-danger: #cf222e;
+  --wb-danger-soft: rgba(207, 34, 46, 0.1);
+  --wb-info: #0969da;
+  --wb-info-soft: rgba(9, 105, 218, 0.1);
+
+  --wb-shadow-1: 0 1px 0 rgba(31, 35, 40, 0.04);
+  --wb-shadow-2: 0 6px 16px rgba(31, 35, 40, 0.08);
+  --wb-shadow-3: 0 10px 30px rgba(31, 35, 40, 0.12);
+}
