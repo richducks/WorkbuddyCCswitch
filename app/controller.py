@@ -20,7 +20,6 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections import deque
 from datetime import datetime, timedelta, timezone
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
@@ -28,6 +27,7 @@ from pathlib import Path
 from checkin import LABELS as CHECKIN_LABELS, atomic, candidates, day, lock, snapshot
 from manual_checkin import request_manual_checkin
 from provider_registry import ProviderRegistry
+from services.accounts import ACCOUNT_AUTO_CHECKIN_SUFFIX, AccountService, AccountSettings, LoginSession
 from services.gateway import GatewayService, GatewaySettings
 from services.usage import UsageService
 
@@ -51,7 +51,6 @@ BRIDGE_PORT = int(os.environ.get("BRIDGE_PORT", "8318"))
 HOST_BRIDGE_PORT = int(os.environ.get("HOST_BRIDGE_PORT", str(BRIDGE_PORT)))
 LOGIN_TIMEOUT = int(os.environ.get("LOGIN_TIMEOUT", "300"))
 AUTO_DISABLED_FILE = "auto-checkin.disabled"
-ACCOUNT_AUTO_CHECKIN_SUFFIX = ".auto-checkin"
 FILE_RE = re.compile(r"^workbuddy[0-9]*\.json$")
 URL_RE = re.compile(r"https://copilot\.tencent\.com/login\?[^\s\u2580-\u25ff]+")
 # Legacy ceilings, deliberately not extended and not configurable: the MCP
@@ -275,24 +274,32 @@ class Gateway(GatewayService):
         )
 
 
-class LoginSession:
-    def __init__(self, sid: str, filename: str, proc: subprocess.Popen):
-        self.sid = sid
-        self.filename = filename
-        self.proc = proc
-        self.started = time.monotonic()
-        self.finished_at: float | None = None
-        self.output: deque[str] = deque(maxlen=40)
-        self.url = ""
-        self.stopping = False
+class Accounts(AccountService):
+    """无参构造，控制器模块全局在使用时解析，保持测试替换缝有效。"""
+
+    def __init__(self) -> None:
+        super().__init__(
+            settings=lambda: AccountSettings(
+                ROOT, BIN, LOGIN_TIMEOUT, FILE_RE, URL_RE, ACCOUNT_AUTO_CHECKIN_SUFFIX,
+            ),
+            process_api=lambda: subprocess,
+            thread_api=lambda: threading,
+            secrets_api=lambda: secrets,
+            atomic_write=lambda path, data: atomic(path, data),
+            private_read=lambda path: private_read(path),
+            marker_of=lambda filename: checkin_only_marker(filename),
+            pool_of=lambda filename: is_checkin_only(filename),
+        )
 
 
 class Controller:
     def __init__(self, gateway: Gateway):
         self.gateway = gateway
-        self.sessions: dict[str, LoginSession] = {}
-        self._sessions_lock = threading.RLock()
-        self._login_lock = threading.Lock()
+        self.accounts = Accounts()
+        # 兼容别名：拆分前这些状态直接挂在 Controller 上，保留原有访问面
+        self.sessions = self.accounts.sessions
+        self._sessions_lock = self.accounts._sessions_lock
+        self._login_lock = self.accounts._login_lock
         self._labels_lock = threading.Lock()
         self.labels_path = WEB_DATA / "labels.json"
         self._reserves_lock = threading.Lock()
@@ -732,145 +739,34 @@ class Controller:
 
     # ---------- accounts ----------
     def next_filename(self) -> str:
-        used = {p.name for p in ROOT.glob("workbuddy*.json")}
-        used |= {p.name for p in (ROOT / ".disabled").glob("workbuddy*.json")}
-        used |= {p.name.removesuffix(".checkin-only") for p in ROOT.glob("workbuddy*.json.checkin-only")}
-        n = 2
-        while f"workbuddy{n}.json" in used:
-            n += 1
-        return f"workbuddy{n}.json"
+        return self.accounts.next_filename()
 
     def _prune_sessions(self) -> None:
-        """Drop completed sessions after an hour. Caller holds _sessions_lock."""
-        cutoff = time.monotonic() - 3600
-        for sid in [sid for sid, s in self.sessions.items() if s.finished_at is not None and s.finished_at < cutoff]:
-            del self.sessions[sid]
+        self.accounts._prune_sessions()
 
     def add_account(self, *, checkin_only: bool = False, file: str | None = None) -> dict:
-        if not self._login_lock.acquire(blocking=False):
-            raise ValueError("已有登录会话在进行，请等待完成或取消后再试")
-        try:
-            with self._sessions_lock:
-                self._prune_sessions()
-                if any(s.finished_at is None for s in self.sessions.values()):
-                    raise ValueError("已有登录会话在进行，请等待完成或取消后再试")
-            if file is not None:
-                # 离线账号「继续扫码」：复用 login -auth 的按文件写凭据能力，重新登录到既有凭据。
-                if not FILE_RE.match(file):
-                    raise ValueError("账号文件名无效")
-                if not (ROOT / file).is_file():
-                    raise ValueError("账号凭据文件不存在，无法继续扫码")
-                if is_checkin_only(file) != checkin_only:
-                    raise ValueError("账号池类型不匹配，请刷新页面后重试")
-                filename = file
-            else:
-                filename = self.next_filename()
-            sid = secrets.token_hex(6)
-            if checkin_only:
-                atomic(checkin_only_marker(filename), b"checkin-only\n")
-            proc = subprocess.Popen(
-                [str(BIN), "login", "-auth", filename],
-                cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1, stdin=subprocess.DEVNULL,
-            )
-            session = LoginSession(sid, filename, proc)
-            with self._sessions_lock:
-                self.sessions[sid] = session
-            threading.Thread(target=self._pump, args=(session,), daemon=True).start()
-            return {"sessionId": sid, "file": filename, "loginUrl": ""}
-        finally:
-            self._login_lock.release()
+        return self.accounts.add_account(checkin_only=checkin_only, file=file)
 
     def _pump(self, s: LoginSession) -> None:
-        try:
-            assert s.proc.stdout is not None
-            with s.proc.stdout as output:
-                for line in output:
-                    # Keep a bounded QR preview in memory, never in a shared log file.
-                    clean = re.sub(r"\x1b\[[0-9;]*m", "", line[:4096]).rstrip("\r\n")
-                    with self._sessions_lock:
-                        if s.stopping:
-                            continue
-                        if "[日志脱敏]" not in clean and "[Log]" not in clean:
-                            s.output.append(clean)
-                        if not s.url and (m := URL_RE.search(clean)):
-                            s.url = m.group(0).rstrip(".,;)")
-        except (OSError, UnicodeError):
-            pass
-        finally:
-            if s.proc.poll() is None:
-                try:
-                    s.proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    s.proc.terminate()
-                    try:
-                        s.proc.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        s.proc.kill()
-                        s.proc.wait()
-            with self._sessions_lock:
-                s.output.clear()
-                s.url = ""
-                s.finished_at = time.monotonic()
+        self.accounts._pump(s)
 
     def _stop_login(self, s: LoginSession) -> None:
-        if s.finished_at is None and not s.stopping:
-            s.stopping = True
-            if s.proc.poll() is None:
-                s.proc.terminate()
+        self.accounts._stop_login(s)
 
     def _session_view(self, s: LoginSession, *, include_output: bool = True) -> dict:
-        expired = time.monotonic() - s.started > LOGIN_TIMEOUT
-        if expired:
-            self._stop_login(s)
-        done = s.finished_at is not None
-        status = "done" if done else ("expired" if expired else "waiting")
-        show_output = include_output and not done and not s.stopping
-        return {
-            "sessionId": s.sid, "file": s.filename, "status": status,
-            "checkinOnly": is_checkin_only(s.filename),
-            "loginUrl": s.url if show_output else "", "output": "\n".join(s.output) if show_output else "",
-            "credentialCreated": (ROOT / s.filename).exists(),
-        }
+        return self.accounts._session_view(s, include_output=include_output)
 
     def get_session(self, sid: str) -> dict:
-        with self._sessions_lock:
-            s = self.sessions.get(sid)
-            if s is None:
-                raise ValueError("登录会话不存在")
-            return self._session_view(s)
+        return self.accounts.get_session(sid)
 
     def cancel_session(self, sid: str) -> None:
-        with self._sessions_lock:
-            s = self.sessions.get(sid)
-            if s is not None:
-                self._stop_login(s)
+        self.accounts.cancel_session(sid)
 
     def remove_account(self, filename: str) -> None:
-        if not FILE_RE.fullmatch(filename):
-            raise ValueError("凭据文件名无效")
-        with self._login_lock:
-            src = ROOT / filename
-            if not src.is_file():
-                raise ValueError("凭据文件不存在")
-            disabled = ROOT / ".disabled"
-            disabled.mkdir(mode=0o700, exist_ok=True)
-            os.replace(src, disabled / filename)
+        self.accounts.remove_account(filename)
 
     def set_account_pool(self, filename: str, *, checkin_only: bool) -> None:
-        if not FILE_RE.fullmatch(filename):
-            raise ValueError("凭据文件名无效")
-        with self._login_lock:
-            if not (ROOT / filename).is_file():
-                raise ValueError("凭据文件不存在")
-            with self._sessions_lock:
-                if any(s.filename == filename and s.finished_at is None for s in self.sessions.values()):
-                    raise ValueError("请等待扫码登录完成后再移动账号")
-            marker = checkin_only_marker(filename)
-            if checkin_only:
-                atomic(marker, b"checkin-only\n")
-            else:
-                marker.unlink(missing_ok=True)
+        self.accounts.set_account_pool(filename, checkin_only=checkin_only)
 
     # ---------- check-in ----------
     def auto_checkin_enabled(self) -> bool:
@@ -891,24 +787,10 @@ class Controller:
         return self.auto_checkin_enabled()
 
     def account_auto_checkin_enabled(self, filename: str, *, default: bool) -> bool:
-        if not FILE_RE.fullmatch(filename):
-            return default
-        try:
-            return private_read(ROOT / (filename + ACCOUNT_AUTO_CHECKIN_SUFFIX)) == "enabled\n"
-        except FileNotFoundError:
-            return default
-        except (OSError, ValueError):
-            return False
+        return self.accounts.account_auto_checkin_enabled(filename, default=default)
 
     def set_account_auto_checkin(self, filename: str, enabled: bool) -> bool:
-        if not FILE_RE.fullmatch(filename):
-            raise ValueError("凭据文件名无效")
-        with self._login_lock:
-            if not (ROOT / filename).is_file():
-                raise ValueError("凭据文件不存在")
-            value = b"enabled\n" if enabled else b"disabled\n"
-            atomic(ROOT / (filename + ACCOUNT_AUTO_CHECKIN_SUFFIX), value)
-        return enabled
+        return self.accounts.set_account_auto_checkin(filename, enabled)
 
     def manual_checkin(self, name: str) -> str:
         if not FILE_RE.fullmatch(name):
