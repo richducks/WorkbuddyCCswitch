@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import Components from 'unplugin-vue-components/vite';
-import { TDesignResolver } from '@tdesign-vue-next/auto-import-resolver';
+import { NaiveUiResolver } from 'unplugin-vue-components/resolvers';
 
 // 开发期把同源请求转发给本地控制台（生产由 Flask 同源提供页面与 /api）。
 // 注意：控制台对 POST 校验 Origin，经 Vite 代理发出的写请求会被拒绝——写操作请对构建产物（/v2/）验证。
@@ -11,9 +11,9 @@ export default defineConfig({
   base: '/v2/',
   plugins: [
     vue(),
-    // TDesign 组件按需引入：模板里直接写 <t-xxx>，样式随组件加载，产物不携带未使用的组件。
+    // Naive UI 按需引入：模板里直接写 <n-xxx>，样式随组件加载，产物不携带未使用的组件。
     Components({
-      resolvers: [TDesignResolver({ library: 'vue-next' })],
+      resolvers: [NaiveUiResolver()],
       dts: 'src/components.d.ts',
     }),
   ],
@@ -31,7 +31,7 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     target: 'es2022',
-    // TDesign 组件库体积较大，单 chunk 超过默认 500kB 告警线属预期。
-    chunkSizeWarningLimit: 1200,
+    // ECharts 与 Naive UI 同处一个产物，单 chunk 超过默认 500kB 告警线属预期。
+    chunkSizeWarningLimit: 2000,
   },
 });

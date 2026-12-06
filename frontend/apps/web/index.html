@@ -6,6 +6,12 @@
     <meta name="wb-csrf" content="" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
+    <!-- 首屏前确定主题，避免浅色偏好用户看到深色闪烁；与 src/stores/useThemeStore.ts 共用 wb-theme 键。 -->
+    <script>
+      try {
+        if (localStorage.getItem('wb-theme') === 'light') document.documentElement.dataset.wbTheme = 'light';
+      } catch {}
+    </script>
     <title>Hermes 模型接入控制台</title>
   </head>
   <body>

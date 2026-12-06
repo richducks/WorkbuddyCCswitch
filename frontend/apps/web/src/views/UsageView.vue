@@ -1,75 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { apiGet, apiPost } from '../api/client';
-import type { UsageKpi, UsageRefreshResult, UsageSnapshotDoc } from '../api/types';
-import { useSummary } from '../composables/useSummary';
+import { computed, onMounted, ref, watch } from 'vue';
+import KpiCard from '../components/KpiCard.vue';
+import PageHeader from '../components/PageHeader.vue';
+import UsageBreakdownChart from '../components/charts/UsageBreakdownChart.vue';
 import { fmtCredit, fmtInt, fmtMoney } from '../format';
+import { useUsageStore } from '../stores/useUsageStore';
 
-const { can } = useSummary();
-// 刷新会触发 ETL，属写操作：按 /api/summary 注入的 capabilities 隐藏入口；服务端同样校验（只读角色直接 POST 得 403）。
-const canRefresh = computed(() => can('usage_refresh'));
-
-const doc = ref<UsageSnapshotDoc | null>(null);
-const loading = ref(false);
-const refreshing = ref(false);
-const notice = ref('');
-const noticeTheme = ref<'info' | 'success' | 'error'>('info');
+const usage = useUsageStore();
 const dashSrc = ref('');
 const dashKey = ref(0);
 
-const kpi = computed<UsageKpi | null>(() => (doc.value?.available && doc.value.payload?.kpi?.requests ? doc.value.payload.kpi : null));
-const hasUsd = computed(() => ((kpi.value?.codex_requests ?? 0) > 0 || kpi.value?.cost != null));
-const hasCredits = computed(() => ((kpi.value?.gateway_requests ?? 0) > 0 || kpi.value?.credit != null));
-const emptyHint = computed(() => {
-  if (!doc.value) return '';
-  return doc.value.available ? '暂无用量记录。通过网关发出请求后，可回来刷新查看。' : doc.value.hint || '尚未生成用量数据。';
-});
-
-function announce(message: string, theme: 'info' | 'success' | 'error' = 'info'): void {
-  notice.value = message;
-  noticeTheme.value = theme;
-}
-
-function apply(next: UsageSnapshotDoc, forceDash: boolean): void {
-  doc.value = next;
-  if (kpi.value) {
-    if (forceDash || !dashSrc.value) {
-      dashSrc.value = '/usage/dashboard';
-      dashKey.value += 1;
-    }
-  } else {
-    dashSrc.value = '';
-  }
-}
-
-async function load(): Promise<void> {
-  loading.value = true;
-  try {
-    apply(await apiGet<UsageSnapshotDoc>('/api/usage'), false);
-  } catch (err) {
-    announce(`无法读取用量：${err instanceof Error ? err.message : String(err)}`, 'error');
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function refresh(): Promise<void> {
-  if (refreshing.value || !canRefresh.value) return;
-  refreshing.value = true;
-  announce('正在统计用量…');
-  try {
-    const result = await apiPost<UsageRefreshResult>('/api/usage/refresh', {});
-    if (!result.ok) throw new Error(result.error || '没有生成新的用量数据');
-    apply(result.snapshot ?? { available: false, hint: '刷新完成，但没有生成用量快照。' }, true);
-    const s = result.summary;
-    const added = (s?.new_rows ?? 0) + (s?.gateway_new_rows ?? 0);
-    announce(`已刷新 · 新增 ${fmtInt(added)} 条 · 共 ${fmtInt(s?.total_requests)} 次请求`, 'success');
-  } catch (err) {
-    announce(`刷新未完成：${err instanceof Error ? err.message : String(err)}${kpi.value ? ' 仍显示上一次数据。' : ''}`, 'error');
-  } finally {
-    refreshing.value = false;
-  }
-}
+const kpi = computed(() => usage.kpi);
 
 // 看板 iframe 与本页共用同一份快照（ETL 写出的 usage_dashboard.html），按内容自适应高度，避免页中页滚动条。
 function fitDash(event: Event): void {
@@ -95,45 +36,53 @@ function fitDash(event: Event): void {
   }
 }
 
-onMounted(load);
+// 每次快照变化（首次加载或手动刷新）都重载看板 iframe，确保 ETL 新写出的 HTML 立即生效。
+watch(
+  () => usage.doc,
+  (next) => {
+    if (next?.available && next.payload?.kpi?.requests) {
+      dashKey.value += 1;
+      dashSrc.value = '/usage/dashboard';
+    } else {
+      dashSrc.value = '';
+    }
+  },
+  { immediate: true },
+);
+
+onMounted(usage.load);
 </script>
 
 <template>
   <section class="view" data-testid="view-usage">
-    <div class="view-head">
-      <div>
-        <h1 class="view-title">用量总览</h1>
-        <p class="view-sub">{{ kpi?.max_dt ? `截至 ${kpi.max_dt}` : '与完整看板共用同一份快照' }}</p>
-      </div>
-      <t-button v-if="canRefresh" theme="primary" :loading="refreshing" :disabled="refreshing" @click="refresh()">
-        {{ refreshing ? '统计中…' : '刷新数据' }}
-      </t-button>
-    </div>
+    <PageHeader :title="'用量总览'" :subtitle="kpi?.max_dt ? `截至 ${kpi.max_dt}` : '与完整看板共用同一份快照'">
+      <template #actions>
+        <n-button v-if="usage.canRefresh" type="primary" :loading="usage.refreshing" :disabled="usage.refreshing" @click="usage.refresh()">
+          {{ usage.refreshing ? '统计中…' : '刷新数据' }}
+        </n-button>
+      </template>
+    </PageHeader>
 
-    <t-alert v-if="notice" :theme="noticeTheme" :message="notice" :close="false" class="status-banner" role="status" />
+    <n-alert v-if="usage.notice" :type="usage.noticeType" :closable="false" class="status-banner" role="status">
+      {{ usage.notice }}
+    </n-alert>
 
-    <t-loading :loading="loading" show-overlay>
+    <div v-if="usage.loading && !usage.doc" class="empty"><n-spin size="large" /></div>
+    <template v-else>
       <template v-if="kpi">
         <div class="kpis">
-          <div class="kpi">
-            <div class="kpi-v">{{ fmtInt(kpi.requests) }}</div>
-            <div class="kpi-k">请求次数</div>
-          </div>
-          <div v-if="hasCredits" class="kpi">
-            <div class="kpi-v">{{ fmtCredit(kpi.credit) }}</div>
-            <div class="kpi-k">WorkBuddy 网关消耗</div>
-          </div>
-          <div v-if="hasUsd" class="kpi">
-            <div class="kpi-v">{{ fmtMoney(kpi.cost) }}</div>
-            <div class="kpi-k">CC Switch 成本</div>
-          </div>
-          <div v-if="kpi.cache_rate != null" class="kpi">
-            <div class="kpi-v">{{ kpi.cache_rate }}%</div>
-            <div class="kpi-k">缓存命中率</div>
-          </div>
+          <KpiCard :value="fmtInt(kpi.requests)" label="请求次数" />
+          <KpiCard v-if="usage.hasCredits" :value="fmtCredit(kpi.credit)" label="WorkBuddy 网关消耗" />
+          <KpiCard v-if="usage.hasUsd" :value="fmtMoney(kpi.cost)" label="CC Switch 成本" />
+          <KpiCard v-if="kpi.cache_rate != null" :value="`${kpi.cache_rate}%`" label="缓存命中率" />
         </div>
-        <p class="usage-footnote">{{ kpi.range }}（北京时间）· 上次统计：{{ doc?.payload?.generated ?? '—' }}</p>
-        <t-card class="panel" :bordered="false" header-bordered>
+        <p class="usage-footnote">{{ kpi.range }}（北京时间）· 上次统计：{{ usage.doc?.payload?.generated ?? '—' }}</p>
+
+        <n-card class="panel" :bordered="false" title="请求构成" size="small">
+          <UsageBreakdownChart :kpi="kpi" />
+        </n-card>
+
+        <n-card class="panel" :bordered="false" size="small">
           <template #header>
             <div class="panel-head">
               <span>完整交互看板</span>
@@ -143,9 +92,11 @@ onMounted(load);
           <div class="usage-dash">
             <iframe :key="dashKey" :src="dashSrc" title="完整交互看板" class="dash-frame" @load="fitDash"></iframe>
           </div>
-        </t-card>
+        </n-card>
       </template>
-      <t-alert v-else-if="!loading" theme="info" :message="emptyHint" :close="false" class="status-banner" />
-    </t-loading>
+      <n-alert v-else-if="!usage.loading" type="info" :closable="false" class="status-banner">
+        {{ usage.emptyHint }}
+      </n-alert>
+    </template>
   </section>
 </template>

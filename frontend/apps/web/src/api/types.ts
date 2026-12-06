@@ -107,3 +107,56 @@ export interface UsageRefreshResult {
   summary?: UsageRefreshSummary;
   snapshot?: UsageSnapshotDoc;
 }
+
+/** 通用写操作响应：后端各路由字段不一，统一按 ok/error 归一，其余字段容错透传。 */
+export interface ActionResult {
+  ok?: boolean;
+  error?: string;
+  message?: string;
+  [key: string]: unknown;
+}
+
+/** 供应商：只描述可安全展示的字段，密钥类字段禁止进入前端状态。 */
+export interface Provider {
+  id?: string | number;
+  name?: string;
+  type?: string;
+  status?: string;
+  model?: string;
+  baseUrl?: string;
+  enabled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ProvidersPayload {
+  providers?: Provider[];
+  items?: Provider[];
+  [key: string]: unknown;
+}
+
+/** 会话条目：字段随后端版本演进，保留索引签名容错。 */
+export interface SessionInfo {
+  id?: string | number;
+  sid?: string;
+  label?: string;
+  state?: string;
+  createdAt?: number | string | null;
+  [key: string]: unknown;
+}
+
+export interface SessionsPayload {
+  sessions?: SessionInfo[];
+  items?: SessionInfo[];
+  [key: string]: unknown;
+}
+
+/** 诊断快照：所有敏感字段只以布尔/字段名出现，不回显值。 */
+export interface DiagnosticsSnapshot {
+  gatewayAlive?: boolean;
+  bridgePort?: number;
+  bridgeUrl?: string;
+  version?: string;
+  media?: Record<string, unknown>;
+  hermes?: Record<string, unknown>;
+  [key: string]: unknown;
+}

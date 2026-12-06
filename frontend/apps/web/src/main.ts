@@ -1,8 +1,10 @@
 import { createApp } from 'vue';
-// 组件库少量全局样式变量（浅/深两套色板都在这里），深色由 index.html 的 theme-mode="dark" 选定。
-import 'tdesign-vue-next/es/style/index.css';
-import './styles/theme.css';
+import { createPinia } from 'pinia';
+import './styles/tokens.css';
+import './styles/app.css';
+import './charts'; // 注册 ECharts 按需模块（副作用导入）
 import App from './App.vue';
 import { router } from './router';
 
-createApp(App).use(router).mount('#app');
+// Pinia 在路由之前安装：store 在路由守卫与页面 setup 中均可直接使用。
+createApp(App).use(createPinia()).use(router).mount('#app');

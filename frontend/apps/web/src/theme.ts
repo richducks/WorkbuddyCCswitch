@@ -1,0 +1,97 @@
+// Naive UI 主题桥接：CSS 变量（--wb-*）负责业务样式，这里把同一套色值喂给组件库，
+// 让 NButton / NCard / NDataTable 等与自建布局在同一套 Design Token 下工作。
+import { darkTheme, type GlobalThemeOverrides } from 'naive-ui';
+
+const darkCommon = {
+  primaryColor: '#58a6ff',
+  primaryColorHover: '#79b8ff',
+  primaryColorPressed: '#388bfd',
+  primaryColorSuppl: '#58a6ff',
+  infoColor: '#58a6ff',
+  infoColorHover: '#79b8ff',
+  infoColorPressed: '#388bfd',
+  successColor: '#3fb950',
+  successColorHover: '#56d364',
+  successColorPressed: '#2ea043',
+  warningColor: '#d29922',
+  warningColorHover: '#e3b341',
+  warningColorPressed: '#bb8009',
+  errorColor: '#f85149',
+  errorColorHover: '#ff7b72',
+  errorColorPressed: '#da3633',
+  bodyColor: '#0d1117',
+  cardColor: '#161b22',
+  modalColor: '#161b22',
+  popoverColor: '#1c2330',
+  tableColor: '#161b22',
+  inputColor: '#0d1117',
+  inputColorDisabled: '#21262d',
+  borderColor: '#30363d',
+  dividerColor: '#30363d',
+  hoverColor: '#21262d',
+  textColorBase: '#e6edf3',
+  textColor1: '#e6edf3',
+  textColor2: '#9ea7b3',
+  textColor3: '#6e7681',
+  textColorDisabled: '#6e7681',
+  placeholderColor: '#6e7681',
+  invertedColor: '#0d1117',
+  fontSize: '14px',
+  fontSizeSmall: '12px',
+  borderRadius: '6px',
+  borderRadiusSmall: '4px',
+};
+
+const lightCommon = {
+  primaryColor: '#0969da',
+  primaryColorHover: '#0550ae',
+  primaryColorPressed: '#0a3069',
+  primaryColorSuppl: '#0969da',
+  infoColor: '#0969da',
+  infoColorHover: '#0550ae',
+  infoColorPressed: '#0a3069',
+  successColor: '#1a7f37',
+  successColorHover: '#2da44e',
+  successColorPressed: '#116329',
+  warningColor: '#9a6700',
+  warningColorHover: '#bf8700',
+  warningColorPressed: '#7d4e00',
+  errorColor: '#cf222e',
+  errorColorHover: '#a40e26',
+  errorColorPressed: '#82071e',
+  bodyColor: '#ffffff',
+  cardColor: '#ffffff',
+  modalColor: '#ffffff',
+  popoverColor: '#f6f8fa',
+  tableColor: '#ffffff',
+  inputColor: '#ffffff',
+  inputColorDisabled: '#f6f8fa',
+  borderColor: '#d0d7de',
+  dividerColor: '#d8dee4',
+  hoverColor: '#f6f8fa',
+  textColorBase: '#1f2328',
+  textColor1: '#1f2328',
+  textColor2: '#59636e',
+  textColor3: '#818b98',
+  textColorDisabled: '#818b98',
+  placeholderColor: '#818b98',
+  invertedColor: '#24292f',
+  fontSize: '14px',
+  fontSizeSmall: '12px',
+  borderRadius: '6px',
+  borderRadiusSmall: '4px',
+};
+
+export function naiveTheme(isDark: boolean) {
+  return isDark ? darkTheme : null;
+}
+
+export function themeOverrides(isDark: boolean): GlobalThemeOverrides {
+  return {
+    common: isDark ? darkCommon : lightCommon,
+    Button: { fontWeight: '500' },
+    Card: { borderRadius: '8px' },
+    DataTable: { borderRadius: '8px' },
+    Tag: { borderRadius: '5px' },
+  };
+}
