@@ -44,7 +44,7 @@
 | S1-04 | P1 | 候选完成（已提交 `23f71f3`） | 三协议 HTTP/终止 SSE 错误契约与每派发重试预算已接线（`error-contract-wiring.patch`）；固定树 `747df3d6` 工程复审确认文档与实现逐条相符。2026-12-06 已随 S3-01 累积镜像部署，专项真实上游验收未完成。 |
 | S1-05 | P1 | 候选完成（已提交 `23f71f3`） | `/mcp` 分块转发、断连取消及可重试 429；预留配置（旧版纯数字映射 floor=trigger、批量单锁一次原子替换）及批量确认弹窗修复（混合值不再误报清零）随候选提交；固定树独立工程/产品复审均 PASS。2026-12-06 已随 S3-01 累积镜像部署，专项生产验收未完成。 |
 | S1-06 | P1 | 候选完成（已提交 `23f71f3`） | Docker 轮转（local 20m×3）、磁盘监控与 webhook 不落 URL/正文/异常随候选提交；断网合成环境验证日志保留边界与启动日志脱敏。2026-12-06 已随 S3-01 累积镜像部署，真实上游响应和专项生产验收未完成。 |
-| S2-01 | P1 | 已合入 main（2026-12-05 merge `211d953`，含凭据到期/在线状态/继续扫码移植 `b10139a`）；accounts 服务拆分完成（2026-12-06 `209f2b9`） | 下一子项：media 拆分；2026-12-06 已随 S3-01 累积镜像部署，独立复审与专项生产验收未放行 |
+| S2-01 | P1 | 已合入 main（2026-12-05 merge `211d953`，含凭据到期/在线状态/继续扫码移植 `b10139a`）；accounts 服务拆分完成（2026-12-06 `209f2b9`）；media 拆分刻画基线已提交（2026-12-06 `ed4229d`，实现待 codex 额度恢复） | 下一子项：media 提取实现；2026-12-06 已随 S3-01 累积镜像部署，独立复审与专项生产验收未放行 |
 | S2-02 | P1 | 待办 | /api/v1 契约 + 类型生成 + 旧客户端兼容 |
 | S2-03 | P2 | 待办 | 补丁清单归档 |
 | S3-01 | P1 | 已合入并部署 PoC（2026-12-06 merge `5de4a73`） | Vue Web PoC 已上线 `http://127.0.0.1:18080/v2/`；状态、用量、同源 CSRF/RBAC 与离线构建通过门禁；旧入口 `/` 保留。真实登录态对照/UAT、独立复审和 CI 工作流实跑待完成 |
@@ -346,6 +346,15 @@
 - **独立复核：** delegate_task（sa-0-0dd232d8）blob 绑定对照（基线 controller blob 012f79e3 vs 工作树 3597bbdd / accounts b76261d7）：12 方法与 `LoginSession` 在约定改写下 AST 逐一等价；注入缝全部映射、别名共享同一对象、下游导入方（permissions/console_routes/boot/selftest）所需名字完整、无 `self._` 泄漏、无循环导入。复核唯一语义发现：委托 `account_auto_checkin_enabled` 的 `default` 被放宽为可选（基线必填），主流程已恢复必填签名（全仓唯一调用点 controller.py:640 显式传参，放宽本身行为不可观察），达成 100% 签名等价。
 - **验证证据：** 冻结套件 test_console+test_permissions+test_health = 51+26+10 = 87 项 OK（46.1s，签名修正后复跑）；`verify.py python frontend compose` 退出 0（vue-tsc + Vite build、compose 合成恢复通过），签名修正后 `verify.py python` 复跑退出 0（总覆盖率 83%）；`build_gateway.py --go /home/sducks/Applications/go/bin/go --test-suite targeted` 退出 0。browser 门禁按约定本轮跳过（由固定树复验覆盖）。额度门控本轮输出正常。
 - **状态、剩余门禁与回滚：** 已提交 `209f2b9`（2 files changed，+262/−152），不 push。生产 18080 冻结未动（未部署/未重启/未改配置或数据），演示 28180、QA 28080、s1-preview 未动；S3-01 部署镜像不含本轮改动（其记录已确认合并前后 accounts 工作树 SHA-256 一致且未纳入镜像）。撤销仅需 `git revert 209f2b9`；无数据或配置回滚。接续点：media 服务拆分（S2-01 剩余），参考本轮与 usage/gateway 两节流程。
+
+### S2-01：media 服务拆分刻画与测试准备（2026-12-06，主工作树）
+
+- **额度状态：** 门控脚本输出正常（sched=5451，elig=14，total=5451）。
+- **范围与结果：** 本轮只推进 media 拆分的刻画/测试准备，生产代码零改动。`scripts/test_media_isolation.py` 新增 2 条兼容断言并在未修改的 controller 基线上跑绿：`test_close_media_response_releases_gate_despite_double_close_failure`（response/conn 关闭双双失败时闸门仍恰好释放一次，守卫嵌套 finally 清理语义）与 `test_mcp_falls_back_to_server_key_when_forward_auth_is_empty`（空 Authorization 转发值被丢弃并回退 WB2API_CONFIG 服务端密钥、其余头照常透传）。提交 `ed4229d`（"test(media): 刻画闸门清理与鉴权回退行为（media 拆分前基线）"），沿 accounts 拆分前基线提交先例（`6e65521`）。
+- **实现受阻记录：** 实际提取按约定先派 codex exec（`--sandbox danger-full-access -c mcp_servers={}`），CLI 返回独立额度限制（"You've hit your usage limit… try again at 1:55 PM"（CST）），未开始任何改动、工作树无残留；备选 wb（claude CLI 2.1.296）实测未登录（`loggedIn:false`），不在无授权下改用其他执行者。按「CLI 额度异常时本轮只做刻画与测试准备，不留半成品」收束。
+- **勘察与委托准备：** 实现前的缝勘察与委托 prompt 已固化（scratch `ccswitchwb-media-split-prompt.md`）：media 符号在 controller.py 的行号（常量 L59-65、MediaReadWatch L68、MediaResponseBody L112、close_media_response L151、media_mcp_inflight_limit L165、media_mcp_gate L176、三方法 L497-616）；外部调用方 permissions.py / health.py:143 / console_routes.py:11；必须保持的测试缝：`ctrl.http` 整模块替换、`ctrl.MEDIA_MCP_TIMEOUT/MEDIA_MCP_POLL_SECONDS` patch（Media 子类 lambda 调用时解析）、`ctrl._MCP_GATE=None`、`ctrl.MediaResponseBody/close_media_response/MediaReadWatch` 模块级名、`console.media_*` 签名不变。方案沿用 accounts 模式（services/media.py + 无参 Media 子类 + callable 注入）。
+- **门禁证据：** 拆分前基线四套件全绿：test_media_isolation 19 OK（含新增 2 条）、test_console 51 OK、test_permissions 26 OK、test_health 10 OK；`verify.py python frontend compose` 退出 0（vue-tsc + Vite build、合成恢复 Compose 通过）；`build_gateway.py --go /home/sducks/Applications/go/bin/go --test-suite targeted` 退出 0（Go 未改动，例行验证）。browser 门禁按约定本轮跳过。
+- **状态、风险与回滚：** 生产 18080 冻结未动（未部署/未重启/未改配置或数据），演示 28180、QA 28080、s1-preview 未动。撤销本轮仅需 `git revert ed4229d`；无数据或配置回滚。接续点：codex 额度恢复（2026-12-06 13:55 CST）后，以已固化 prompt 派发 codex exec 执行 `app/services/media.py` 提取（Controller 单行委托 + 兼容别名），随后走独立复核 → 门禁 → 提交流程。
 
 ## 终止说明
 
