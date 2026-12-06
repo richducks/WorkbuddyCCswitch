@@ -44,7 +44,7 @@
 | S1-04 | P1 | 候选完成（已提交 `23f71f3`） | 三协议 HTTP/终止 SSE 错误契约与每派发重试预算已接线（`error-contract-wiring.patch`）；固定树 `747df3d6` 工程复审确认文档与实现逐条相符。2026-12-06 已随 S3-01 累积镜像部署，专项真实上游验收未完成。 |
 | S1-05 | P1 | 候选完成（已提交 `23f71f3`） | `/mcp` 分块转发、断连取消及可重试 429；预留配置（旧版纯数字映射 floor=trigger、批量单锁一次原子替换）及批量确认弹窗修复（混合值不再误报清零）随候选提交；固定树独立工程/产品复审均 PASS。2026-12-06 已随 S3-01 累积镜像部署，专项生产验收未完成。 |
 | S1-06 | P1 | 候选完成（已提交 `23f71f3`） | Docker 轮转（local 20m×3）、磁盘监控与 webhook 不落 URL/正文/异常随候选提交；断网合成环境验证日志保留边界与启动日志脱敏。2026-12-06 已随 S3-01 累积镜像部署，真实上游响应和专项生产验收未完成。 |
-| S2-01 | P1 | 已合入 main（2026-12-05 merge `211d953`，含凭据到期/在线状态/继续扫码移植 `b10139a`） | 下一子项：accounts 拆分；media 待办；2026-12-06 已随 S3-01 累积镜像部署，独立复审与专项生产验收未放行 |
+| S2-01 | P1 | 已合入 main（2026-12-05 merge `211d953`，含凭据到期/在线状态/继续扫码移植 `b10139a`）；accounts 服务拆分完成（2026-12-06 `209f2b9`） | 下一子项：media 拆分；2026-12-06 已随 S3-01 累积镜像部署，独立复审与专项生产验收未放行 |
 | S2-02 | P1 | 待办 | /api/v1 契约 + 类型生成 + 旧客户端兼容 |
 | S2-03 | P2 | 待办 | 补丁清单归档 |
 | S3-01 | P1 | 已合入并部署 PoC（2026-12-06 merge `5de4a73`） | Vue Web PoC 已上线 `http://127.0.0.1:18080/v2/`；状态、用量、同源 CSRF/RBAC 与离线构建通过门禁；旧入口 `/` 保留。真实登录态对照/UAT、独立复审和 CI 工作流实跑待完成 |
@@ -338,6 +338,14 @@
 - **认证状态与限制：** 生产权限库只读查询为 `phase=legacy`、用户 1 个；新版 S1-02 检测到历史初始密码，故首次登录必须先改密，旧的 `/v2/` `next` 回跳会被该安全门禁暂时拦截。改密并重新登录后再打开 `/v2/`，不降低该门禁来追求跳转便利。自动化浏览器没有用户现有登录态，未索取或填写密码，故真实登录后的生产页面/UAT 尚未核验；合成登录态 E2E 已通过，不能替代用户实测。
 - **累积部署与剩余风险：** 本镜像来自当前 main 累积代码，S1-02..06 和已合入 S2-01 运行时代码也随本次上线，但仅做上述生产烟测，不据此把这些任务标为完整生产验收 DONE。S1-01 正式备份/恢复仍 DEFERRED。本次初始化把权限状态从既有可用状态推进为 `legacy` 密码轮换门禁；虽然旧镜像已保留，完整旧镜像 + 旧权限状态回退未演练，不能宣称无数据回滚。真实上游推理、MCP、用量写操作和旧/新页面数据对照仍需后续验收。
 - **接续：** 用户完成改密后进行旧 `/` 与新 `/v2/` 的真实数据对照和 UAT；旧入口保持默认，S3-02 默认入口替换、Tauri 和 uni-app 均不在本次部署范围。
+
+### S2-01：accounts 服务提取（2026-12-06，主工作树）
+
+- **范围与落点：** 新建 `app/services/accounts.py`（228 行）：`LoginSession` 与 `AccountService`（next_filename、_prune_sessions、add_account、_pump、_stop_login、_session_view、get_session、cancel_session、remove_account、set_account_pool、account_auto_checkin_enabled、set_account_auto_checkin 共 12 个 per-account 方法）。依赖经构造注入并在调用时解析：`settings` 为 callable（AccountSettings frozen dataclass：root/binary/login_timeout/filename_re/url_re/account_auto_checkin_suffix），subprocess/threading/secrets 以模块 callable 注入，atomic_write/private_read/marker_of/pool_of 对应原模块函数；`ACCOUNT_AUTO_CHECKIN_SUFFIX` 常量移入服务并 re-import 回 controller 保持模块级可用（测试 patch 缝保留）。`controller.py` 删除迁出代码，保留 12 个单行委托 + `sessions`/`_sessions_lock`/`_login_lock` 兼容别名（与 AccountService 共享同一 dict/RLock/Lock）。全局旗标 `auto_checkin_enabled`/`set_auto_checkin`/`manual_checkin`/`checkin_all` 与 `Controller.status()` 逐字节未改写。实际代码改动由 codex exec（`--sandbox danger-full-access -c mcp_servers={}`）执行。
+- **行为测试先行：** 5 个刻画测试（继续扫码复用既有文件、停用凭据、登录中禁移池、超时会话、文件名跳过停用/checkin-only）作为验收标尺；拆分前基线 console+permissions 76 项全绿。
+- **独立复核：** delegate_task（sa-0-0dd232d8）blob 绑定对照（基线 controller blob 012f79e3 vs 工作树 3597bbdd / accounts b76261d7）：12 方法与 `LoginSession` 在约定改写下 AST 逐一等价；注入缝全部映射、别名共享同一对象、下游导入方（permissions/console_routes/boot/selftest）所需名字完整、无 `self._` 泄漏、无循环导入。复核唯一语义发现：委托 `account_auto_checkin_enabled` 的 `default` 被放宽为可选（基线必填），主流程已恢复必填签名（全仓唯一调用点 controller.py:640 显式传参，放宽本身行为不可观察），达成 100% 签名等价。
+- **验证证据：** 冻结套件 test_console+test_permissions+test_health = 51+26+10 = 87 项 OK（46.1s，签名修正后复跑）；`verify.py python frontend compose` 退出 0（vue-tsc + Vite build、compose 合成恢复通过），签名修正后 `verify.py python` 复跑退出 0（总覆盖率 83%）；`build_gateway.py --go /home/sducks/Applications/go/bin/go --test-suite targeted` 退出 0。browser 门禁按约定本轮跳过（由固定树复验覆盖）。额度门控本轮输出正常。
+- **状态、剩余门禁与回滚：** 已提交 `209f2b9`（2 files changed，+262/−152），不 push。生产 18080 冻结未动（未部署/未重启/未改配置或数据），演示 28180、QA 28080、s1-preview 未动；S3-01 部署镜像不含本轮改动（其记录已确认合并前后 accounts 工作树 SHA-256 一致且未纳入镜像）。撤销仅需 `git revert 209f2b9`；无数据或配置回滚。接续点：media 服务拆分（S2-01 剩余），参考本轮与 usage/gateway 两节流程。
 
 ## 终止说明
 
