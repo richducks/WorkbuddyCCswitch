@@ -475,6 +475,54 @@ class PermissionsTests(unittest.TestCase):
             self.assertEqual(missing.status_code, 404)
             self.assertIn("刷新数据", missing.text)
 
+    def test_v2_console_shares_login_csrf_and_permission_gates_with_legacy_entry(self):
+        # S3-01：/v2/ 构建产物页与旧入口 / 同一套约定——未登录跳登录页（next=/v2/）、登录后注入
+        # 会话 CSRF 令牌、只读角色可读；产物缺失时给出可操作的 404 而非裸异常；assets 不允许目录穿越。
+        import permissions as perm_module
+        from unittest.mock import patch as mock_patch
+        dist = self.root / "dist"
+        (dist / "assets").mkdir(parents=True)
+        (dist / "index.html").write_text(
+            '<meta name="wb-csrf" content="" /><script type="module" src="/v2/assets/app.js"></script>',
+            encoding="utf-8")
+        (dist / "assets" / "app.js").write_text("export {};", encoding="utf-8")
+        with mock_patch.object(perm_module, "WEB_DIST", dist):
+            self.assertEqual(self.client.get("/v2/").status_code, 302)
+            self.assertEqual(self.client.get("/v2/assets/app.js").status_code, 302)
+            self.login("admin", ADMIN_PASSWORD)
+            page = self.client.get("/v2/")
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.headers.get("Cache-Control"), "no-store")
+            token = re.search(r'name="wb-csrf" content="([^"]+)"', page.text)[1]
+            self.assertNotIn('content=""', page.text)
+            # 注入的令牌就是本会话的 CSRF 令牌：不带 → 400，带 X-CSRFToken → 通过校验。
+            self.controller.usage_refresh.return_value = {"ok": True}
+            self.assertEqual(self.client.post("/api/usage/refresh", json={}).status_code, 400)
+            self.assertEqual(self.client.post("/api/usage/refresh", json={}, headers={
+                "X-CSRFToken": token}).status_code, 200)
+            self.controller.usage_refresh.assert_called_once()
+            # with：显式关闭 send_from_directory 返回的文件句柄，避免 ResourceWarning 在其它进程内测试里串扰。
+            with self.client.get("/v2/assets/app.js") as script:
+                self.assertEqual(script.status_code, 200)
+                self.assertIn("javascript", script.headers["Content-Type"])
+            self.assertEqual(self.client.get("/v2/assets/missing.js").status_code, 404)
+            self.assertEqual(self.client.get("/v2/assets/..%2F..%2Findex.html").status_code, 404)
+            self.client.get("/logout/")
+            # 只读角色：页面可读（status 权限），刷新端点 403——新前端按 capabilities 隐藏按钮，服务端仍兜底。
+            with self.app.app_context():
+                sm = self.app.appbuilder.sm
+                sm.add_user("reader", "Test", "Reader", "reader@example.invalid",
+                            sm.find_role("WorkBuddy Read Only"), password="fixture-reader")
+            self.login("reader", "fixture-reader")
+            self.assertEqual(self.client.get("/v2/").status_code, 200)
+            self.assertFalse(self.client.get("/api/summary").get_json()["permissions"]["usage_refresh"])
+            self.assertEqual(self.client.post("/api/usage/refresh", json={}, headers={
+                "X-CSRFToken": token}).status_code, 403)
+            (dist / "index.html").unlink()
+            missing = self.client.get("/v2/")
+            self.assertEqual(missing.status_code, 404)
+            self.assertIn("pnpm", missing.text)
+
     def test_media_status_reachable_for_admin_and_capability_exposed(self):
         self.login("admin", ADMIN_PASSWORD)
         summary = self.client.get("/api/summary")

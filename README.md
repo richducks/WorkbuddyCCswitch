@@ -43,6 +43,15 @@ docker compose ps
 
 更省事的路径：直接用跨平台的部署脚本 `python3 skill/scripts/deploy_workbuddy_ccswitch.py deploy --dir ./WorkbuddyCCswitch`（克隆、构建、启动、健康检查一条命令完成），Windows 上把 `python3` 换成 `python`。
 
+**新控制台入口 `/v2/`（S3-01 预览，可选）**：Vue 3 + TDesign 深色主题的新前端，与旧入口 `/` 并存、共用同一套登录/CSRF/权限。镜像默认不含其构建产物（`/v2/` 返回带提示的 404）；需要体验时在宿主机安装 Node ≥ 22.12 与 pnpm 12.15，构建后再重建镜像：
+
+```bash
+pnpm --dir frontend install --frozen-lockfile && pnpm --dir frontend run build   # 产物 → app/static/dist（不入库）
+docker compose up -d --build
+```
+
+详见 `frontend/README.md`。
+
 全新电脑可先运行 `python3 skill/scripts/deploy_workbuddy_ccswitch.py deps`：自动检测并安装缺失的 docker/git/go（go 装到用户目录，无需 root），也可下载最新版 Hermes Agent 与 CC Switch（`--only hermes,ccswitch`，SHA256 校验）。加 `--dry-run` 先看计划。
 
 `scripts/backup-current.sh` 与 `scripts/rollback.sh` 是 bash 脚本（备份、回滚 systemd 旧方案），仅 Linux/macOS 可直接运行，Windows 用户请在 WSL2 中执行或手动复制 `data/`。

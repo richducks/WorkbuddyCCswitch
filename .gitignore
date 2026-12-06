@@ -7,6 +7,11 @@
 /bin/
 # 浏览器验证依赖由 npm ci 按 lock 安装，不入库
 /tests/browser/node_modules/
+# S3-01 前端工作区：依赖不入库；构建产物落到 /app/static/dist/（见 vite.config.ts outDir），同样不入库，
+# 镜像靠 Dockerfile 的 COPY app/ 带上——需先在宿主机执行 pnpm --dir frontend install && pnpm --dir frontend build。
+/frontend/node_modules/
+/frontend/apps/*/node_modules/
+/app/static/dist/
 __pycache__/
 *.py[cod]
 *.log

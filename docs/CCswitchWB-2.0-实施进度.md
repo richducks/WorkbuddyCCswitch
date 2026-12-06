@@ -47,7 +47,8 @@
 | S2-01 | P1 | 已合入 main（2026-12-05 merge `211d953`，含凭据到期/在线状态/继续扫码移植 `b10139a`） | 下一子项：accounts 拆分；media 待办；独立复审与生产部署门禁未放行 |
 | S2-02 | P1 | 待办 | /api/v1 契约 + 类型生成 + 旧客户端兼容 |
 | S2-03 | P2 | 待办 | 补丁清单归档 |
-| S3-01..S3-05 | P1-P3 | 待办 | Vue Web → Tauri → 移动 → 小程序（P1 的 S3-01/S3-02 先行） |
+| S3-01 | P1 | 候选完成（分支 `refactor/s3-01-web`，未合入 main） | Vue Web PoC：`/v2/` 登录回跳、状态、用量；同源 CSRF/RBAC 与离线构建已由门禁证明；旧入口 `/` 保留。详见下方轮次记录。未做独立复审、未部署 |
+| S3-02..S3-05 | P1-P3 | 待办 | 渐进迁移页 → Tauri → 移动 → 小程序 |
 | S4-01..S4-03 | P1-P2 | 待办 | 指标口径、迁移账本、采集结果分析 |
 | S5-01 | P2 | 待办 | AI 运维诊断（需独立授权） |
 
@@ -314,6 +315,18 @@
 - **验证：** Go targeted + linux/amd64 构建 OK（growth.go/liveness.go/growth.patch 合并态首次同编译）；隔离 venv `verify.py python frontend compose` 退出 0：Python 270/270、覆盖率 82%、旧 JS 语法、基础/HTTPS/合成恢复 Compose 全过。
 - **环境状态：** 生产 18080 冻结未动（部署待用户授权）；演示 28180 运行中；QA 28080 未动。cron 已重建（每 2h 自动推进，额度门控 EXHAUSTED/UNKNOWN 即停）。
 - **回滚：** `git revert b10139a` 撤移植；`git revert -m 1 211d953` 撤合并。
+
+### S3-01：Vue Web PoC（2026-12-05，隔离工作树 `refactor/s3-01-web`）
+
+- **范围与落点：** 新建 pnpm 工作区 `frontend/`（`apps/web` = `@wbcc/web`）：Vue 3.5.47 + TypeScript 5.9.3 + Vite 8.4.1 + Vue Router 5.6.1 + TDesign Vue Next 1.21.0（深色 `theme-mode="dark"`，品牌/语义色对齐旧入口 GitHub dark 色板）。两页：状态（账号池 KPI + 账号表/窄屏卡片）、用量（KPI + 看板 iframe + 带 CSRF 的刷新）。版本全部精确锁定并提交 `pnpm-lock.yaml`；`vue-tsc` 取 3.3.14（3.4.0 当日发布，未过供应链冷静期）。Pinia 未引入（无跨页状态，按规划需要时再加）。
+- **服务端零新增端点：** `app/permissions.py` 把旧入口的鉴权/CSRF 注入抽成 `console_guard()`/`render_console()`，新增旁路入口 `/v2/`（登录 + status 权限 + `meta[name=wb-csrf]` 注入，与旧入口 `/` 完全同一套约定）与 `/v2/assets/<file>`（同权限，`send_from_directory` 防穿越）。先鉴权再检查产物，未登录一律 302 回登录页且 `next=/v2/`；产物缺失时给带构建命令的 404。前端写请求复用 `X-CSRFToken` 头、按 `/api/summary` 注入的 `permissions` 隐藏刷新按钮，服务端仍对只读角色 POST 返回 403。
+- **构建与镜像：** `vite.config.ts` 的 `outDir` 直接指向仓库 `app/static/dist/`（gitignore，不入库），宿主机与镜像内同一相对位置，`Dockerfile`/`Dockerfile.verify` 零改动、镜像内无 node。PoC 阶段为可选产物：未构建时镜像照常可用，仅 `/v2/` 返回 404 提示；部署脚本 `deploy_workbuddy_ccswitch.py` 未改（S3-02 转正时再接入 node/pnpm）。hash 路由（`/v2/#/status`、`#/usage`），页面静态导入成单 chunk，避免会话过期时懒加载拿到登录页 HTML。
+- **门禁接线：** `scripts/verify.py`：`frontend` 改为 install（`--frozen-lockfile --prefer-offline`）+ typecheck + build；`browser` 与 `images` 在产物缺失时先补构建；工具缺失给可操作提示（`require()`）。CI `verify.yml` 的 console 与 images 两个 job 加 node 22 + pnpm 12.15.0（CI 本身未在本机验证）。`.gitignore` 加 `/frontend/**/node_modules/`、`/app/static/dist/`；`.dockerignore` 加 `**/node_modules`。`README.md` 与 `frontend/README.md` 记录 `/v2/` 预览与构建步骤。
+- **测试证据：** Python 新增 `test_v2_console_shares_login_csrf_and_permission_gates_with_legacy_entry`（302/next、令牌注入、无令牌 400、带令牌 200、穿越 404、只读 403、缺产物 404 提示）与 4 条 verify 门禁测试；Playwright E2E 新增 `/v2/` 360/768/1440 px 三段（每段覆盖：登录回跳、状态、用量、CSRF 头与 200、无令牌 400、退出、只读角色按钮不渲染 + 403），fixture 增 `usage_refresh` 与 `viewer` 只读账号。统一门禁 `verify.py python frontend compose browser` 退出 0：Python 275/275、覆盖率 82%（`app/permissions.py` 93%）、vue-tsc + vite build、Compose 语法、Chrome 旧入口与新入口各 3 个宽度全过。
+- **离线构建证据：** 源码复制到无 `node_modules` 的 scratch，在 `bwrap --unshare-net`（仅 loopback，`registry.npmjs.org` 解析失败）内执行 `pnpm install --frozen-lockfile --offline && pnpm run typecheck && pnpm run build`：133 个包全部复用本机 store（downloaded 0），产物三个文件 sha256 与门禁构建逐字节一致。产物体积：JS 667.17 kB（gzip 194.74 kB）、CSS 179.23 kB（gzip 21.15 kB）。
+- **修复记录：** 首轮 E2E 暴露前端对缺失 `credExpiry` 不容错（fixture 不含该字段即整页白屏），改为可选链并把类型标为可选——前端必须对 summary 缺失字段容错；新测试曾因 `send_from_directory` 句柄未关闭的 `ResourceWarning` 串扰进程内 restore 用例，改为 `with` 关闭。
+- **决策与取舍：** 登录复用 Flask-AppBuilder 服务端登录表单（S1-02 已加固：随机初始密码、8 小时绝对会话、改密失效旧会话），SPA 内原生登录表单待 S2-02 JSON 登录契约随 Tauri（S3-03）落地。产物提交策略选「宿主机构建 + 不入库」而非提交 dist（避免 review 噪音），与 Go 网关二进制先在宿主机构建的既有流程一致。API 类型暂为手写最小描述，S2-02 由 openapi 生成替换。`after_request` 对全部响应强制 `no-store`，带哈希的 `/v2/assets/*` 也因此每次重拉（~216 kB gzip），PoC 可接受，S3-02 评估对 `assets/` 放开缓存。
+- **状态、剩余门禁与回滚：** 候选在工作树分支 `refactor/s3-01-web`，未合入 main、未 push；生产 18080 冻结、演示 28180/QA 28080 未动；本轮未操作生产配置或数据。未完成：独立工程/产品复审、真实上游环境下的 `/v2/` 对照（规划要求旧入口保留至对照通过）、CI 工作流实跑、Tauri/uni-app 产物。撤销只需丢弃该分支或 `git revert` 对应提交；无数据或配置回滚。
 
 ## 终止说明
 

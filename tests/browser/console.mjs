@@ -8,9 +8,11 @@ import {chromium} from 'playwright';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const password = randomBytes(24).toString('base64url');
+// 只读角色账号（fixture 按 WB_FIXTURE_VIEWER_PASSWORD 创建）：验证 /v2/ 的 RBAC。
+const viewerPassword = randomBytes(24).toString('base64url');
 const fixture = spawn(process.env.WB_VERIFY_PYTHON || 'python3', ['-u', 'scripts/browser_fixture.py'], {
   cwd: root,
-  env: {...process.env, WB_FIXTURE_PASSWORD: password},
+  env: {...process.env, WB_FIXTURE_PASSWORD: password, WB_FIXTURE_VIEWER_PASSWORD: viewerPassword},
   stdio: ['ignore', 'pipe', 'inherit'],
 });
 const lines = createInterface({input: fixture.stdout});
@@ -29,6 +31,13 @@ try {
     });
   });
   browser = await chromium.launch({executablePath: process.env.WB_VERIFY_CHROME || undefined});
+  // 走 Flask-AppBuilder 的服务端登录表单；登录后由 Flask 按 next 回跳（旧入口 next=/，新入口 next=/v2/）。
+  const login = async (page, user, userPassword) => {
+    await page.locator('input[name=username]').fill(user);
+    await page.locator('input[name=password]').fill(userPassword);
+    await page.locator('form button[type=submit], form input[type=submit]').click();
+    await page.waitForURL((url) => url.origin === origin && url.pathname !== '/login/');
+  };
   for (const width of [360, 768, 1440]) {
     const context = await browser.newContext({viewport: {width, height: 900}});
     const errors = [];
@@ -42,10 +51,7 @@ try {
     assert.equal((await context.request.get(`${origin}/api/summary`)).status(), 401);
     await page.goto(origin);
     await page.waitForURL('**/login/**');
-    await page.locator('input[name=username]').fill('admin');
-    await page.locator('input[name=password]').fill(password);
-    await page.locator('form button[type=submit], form input[type=submit]').click();
-    await page.waitForURL((url) => url.origin === origin && url.pathname !== '/login/');
+    await login(page, 'admin', password);
     await page.goto(origin);
     await page.waitForFunction(() => document.querySelector('#gwPill')?.textContent === '网关运行中');
     assert.equal(await page.locator('meta[name=wb-csrf]').count(), 1);
@@ -195,6 +201,76 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
     console.log(`PASS ${width}px: session, visible reserve labels, batch cancel/confirm/retry/mixed/clear, save/rollback, CSRF rejection, logout`);
+  }
+  // ---- S3-01 新入口 /v2/（Vue 3 + Vite 构建产物）：登录回跳、状态、用量、CSRF、RBAC、退出 ----
+  for (const width of [360, 768, 1440]) {
+    const context = await browser.newContext({viewport: {width, height: 900}});
+    const errors = [];
+    await context.route('**/*', (route) => {
+      if (new URL(route.request().url()).origin === origin) return route.continue();
+      errors.push('unexpected cross-origin browser request');
+      return route.abort();
+    });
+    const page = await context.newPage();
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error' && !/Failed to load resource/u.test(message.text())) errors.push(`console: ${message.text()}`);
+    });
+    // 未登录：页面与静态资源都交回登录页（302，不跟随），next 指回 /v2/；API 401。
+    assert.equal((await context.request.get(`${origin}/api/summary`)).status(), 401);
+    assert.equal((await context.request.get(`${origin}/v2/`, {maxRedirects: 0})).status(), 302);
+    assert.equal((await context.request.get(`${origin}/v2/assets/index.js`, {maxRedirects: 0})).status(), 302);
+    await page.goto(`${origin}/v2/`);
+    await page.waitForURL('**/login/**');
+    assert.match(page.url(), /next=.*v2/u);
+    await login(page, 'admin', password);
+    await page.waitForURL((url) => url.origin === origin && url.pathname === '/v2/');
+    await page.locator('[data-testid=view-status]').waitFor({state: 'visible'});
+    await page.waitForFunction(() => document.querySelector('[data-testid=gateway-pill]')?.textContent?.includes('网关运行中'));
+    const csrf = await page.locator('meta[name=wb-csrf]').getAttribute('content');
+    assert.ok(csrf, 'server must inject the session CSRF token into the built page');
+    const visibleAccount = (label) => page.locator('.acct-label:visible', {hasText: label}).first();
+    await visibleAccount('S0 fixture 1').waitFor({state: 'visible'});
+    await visibleAccount('S0 fixture 2').waitFor({state: 'visible'});
+    // 窄屏切卡片列表、宽屏用表格，二者只显示其一且页面无横向溢出。
+    assert.equal(await page.locator('.acct-table').isVisible(), width > 720, `table visibility @${width}px`);
+    assert.equal(await page.locator('.acct-cards').isVisible(), width <= 720, `card list visibility @${width}px`);
+    let overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 1, `/v2 status horizontal overflow @${width}px: ${overflow}px`);
+    // 用量页：读取快照 + 带 CSRF 头的刷新写请求。
+    await page.getByRole('link', {name: '用量', exact: true}).click();
+    await page.locator('[data-testid=view-usage]').waitFor({state: 'visible'});
+    await page.getByText('S0 fixture: no usage data', {exact: true}).waitFor({state: 'visible'});
+    const refreshRequest = page.waitForRequest((request) => request.url() === `${origin}/api/usage/refresh` && request.method() === 'POST');
+    const refreshResponse = page.waitForResponse((response) => response.url() === `${origin}/api/usage/refresh`);
+    await page.getByRole('button', {name: '刷新数据', exact: true}).click();
+    assert.equal((await refreshRequest).headers()['x-csrftoken'], csrf, 'SPA must send the injected token in X-CSRFToken');
+    assert.equal((await refreshResponse).status(), 200);
+    await page.getByText('已刷新 · 新增 0 条 · 共 0 次请求', {exact: true}).waitFor({state: 'visible'});
+    // 无令牌直发 → 400：CSRF 校验在服务端，不依赖前端。
+    assert.equal((await context.request.post(`${origin}/api/usage/refresh`, {data: {}})).status(), 400);
+    overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 1, `/v2 usage horizontal overflow @${width}px: ${overflow}px`);
+    // 退出后会话失效。
+    await page.getByRole('link', {name: '退出', exact: true}).click();
+    await page.waitForURL('**/login/**');
+    assert.equal((await context.request.get(`${origin}/api/summary`)).status(), 401);
+    assert.equal((await context.request.get(`${origin}/v2/`, {maxRedirects: 0})).status(), 302);
+    // 只读角色：两页可读，刷新按钮不渲染；绕过前端直发写请求仍 403。
+    await login(page, 'viewer', viewerPassword);
+    await page.goto(`${origin}/v2/`);
+    await page.locator('[data-testid=view-status]').waitFor({state: 'visible'});
+    await visibleAccount('S0 fixture 1').waitFor({state: 'visible'});
+    await page.getByRole('link', {name: '用量', exact: true}).click();
+    await page.locator('[data-testid=view-usage]').waitFor({state: 'visible'});
+    await page.getByText('S0 fixture: no usage data', {exact: true}).waitFor({state: 'visible'});
+    assert.equal(await page.getByRole('button', {name: '刷新数据', exact: true}).count(), 0, 'read-only role must not see the refresh action');
+    const viewerCsrf = await page.locator('meta[name=wb-csrf]').getAttribute('content');
+    assert.ok(viewerCsrf);
+    assert.equal((await context.request.post(`${origin}/api/usage/refresh`, {data: {}, headers: {'X-CSRFToken': viewerCsrf}})).status(), 403);
+    assert.deepEqual(errors, []);
+    await context.close();
+    console.log(`PASS /v2 ${width}px: login redirect (next=/v2/), status, usage, CSRF refresh, RBAC, logout`);
   }
 } finally {
   await browser?.close();

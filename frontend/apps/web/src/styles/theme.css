@@ -1,0 +1,493 @@
+/* 控制台深色主题：TDesign 色板对齐旧入口（GitHub dark 系），两套入口并排看是同一产品。
+ * TDesign 颜色全部走 CSS 变量，这里只覆盖品牌色/语义色/容器色，组件内部状态色自动派生。 */
+
+:root,
+:root[theme-mode='dark'] {
+  color-scheme: dark;
+  --td-bg-color-page: #0d1117;
+  --td-bg-color-container: #161b22;
+  --td-bg-color-secondarycontainer: #1c2330;
+  --td-bg-color-component: #21262d;
+  --td-bg-color-component-disabled: #2a313b;
+  --td-component-stroke: #30363d;
+  --td-component-border: #30363d;
+  --td-text-color-primary: #e6edf3;
+  --td-text-color-secondary: #9ea7b3;
+  --td-text-color-placeholder: #6e7681;
+  --td-text-color-disabled: #6e7681;
+  --td-text-color-brand: #58a6ff;
+  --td-text-color-link: #58a6ff;
+  --td-brand-color: #58a6ff;
+  --td-brand-color-hover: #79b8ff;
+  --td-brand-color-focus: #1f6feb;
+  --td-brand-color-active: #388bfd;
+  --td-brand-color-light: rgba(88, 166, 255, 0.16);
+  --td-brand-color-disabled: rgba(88, 166, 255, 0.4);
+  --td-success-color: #3fb950;
+  --td-success-color-light: rgba(63, 185, 80, 0.16);
+  --td-warning-color: #d29922;
+  --td-warning-color-light: rgba(210, 153, 34, 0.16);
+  --td-error-color: #f85149;
+  --td-error-color-light: rgba(248, 81, 73, 0.16);
+  --td-font-gray-1: rgba(230, 237, 243, 0.9);
+  --td-font-gray-2: rgba(158, 167, 179, 0.8);
+  --td-font-gray-3: rgba(110, 118, 129, 0.6);
+  --td-font-gray-4: rgba(110, 118, 129, 0.4);
+  --td-shadow-1: 0 1px 0 rgba(0, 0, 0, 0.3);
+  --td-shadow-2: 0 6px 16px rgba(0, 0, 0, 0.4);
+  --td-shadow-3: 0 10px 30px rgba(0, 0, 0, 0.5);
+  --td-scrollbar-color: #30363d;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  background: var(--td-bg-color-page);
+  color: var(--td-text-color-primary);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans SC', 'Microsoft YaHei',
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.5715;
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+a {
+  color: var(--td-brand-color);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--td-brand-color-hover);
+}
+
+/* ---------- 布局 ---------- */
+
+.shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 0 24px;
+  height: 56px;
+  background: var(--td-bg-color-container);
+  border-bottom: 1px solid var(--td-component-stroke);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.brand {
+  color: var(--td-text-color-primary);
+  font-weight: 600;
+  white-space: nowrap;
+  font-size: 15px;
+}
+
+.brand:hover {
+  color: var(--td-text-color-primary);
+}
+
+.brand-sub {
+  color: var(--td-text-color-secondary);
+  font-weight: 400;
+  margin-left: 4px;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--td-text-color-secondary);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.tab:hover {
+  background: var(--td-bg-color-component);
+  color: var(--td-text-color-primary);
+}
+
+.tab--active {
+  background: var(--td-brand-color-light);
+  color: var(--td-brand-color);
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-left: auto;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  font-size: 12px;
+  white-space: nowrap;
+  background: var(--td-bg-color-component);
+  color: var(--td-text-color-secondary);
+}
+
+.pill::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pill--ok {
+  color: var(--td-success-color);
+  background: var(--td-success-color-light);
+}
+
+.pill--bad {
+  color: var(--td-error-color);
+  background: var(--td-error-color-light);
+}
+
+.pill--bad::before {
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.page {
+  flex: 1;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 20px 24px 40px;
+}
+
+.page-error {
+  margin-bottom: 16px;
+}
+
+/* ---------- 视图通用 ---------- */
+
+.view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.view-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.view-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+.view-sub {
+  margin: 4px 0 0;
+  color: var(--td-text-color-secondary);
+  font-size: 13px;
+}
+
+.status-banner {
+  border-radius: 8px;
+}
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.kpi {
+  background: var(--td-bg-color-container);
+  border: 1px solid var(--td-component-stroke);
+  border-radius: 8px;
+  padding: 14px 16px;
+  min-width: 0;
+}
+
+.kpi-v {
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--td-text-color-primary);
+  word-break: break-all;
+}
+
+.kpi-den {
+  font-size: 15px;
+  color: var(--td-text-color-secondary);
+  font-weight: 400;
+}
+
+.kpi-k {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--td-text-color-secondary);
+}
+
+.panel {
+  border-radius: 8px;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.panel-sub {
+  color: var(--td-text-color-secondary);
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.panel-link {
+  font-size: 13px;
+}
+
+.empty {
+  padding: 32px 0;
+  text-align: center;
+  color: var(--td-text-color-secondary);
+}
+
+/* ---------- 账号表 ---------- */
+
+.acct-table {
+  font-variant-numeric: tabular-nums;
+}
+
+.acct-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.acct-label {
+  font-weight: 500;
+}
+
+.acct-nick {
+  max-width: 140px;
+}
+
+.acct-nick .t-tag--leaf {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quota {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 160px;
+  padding-right: 8px;
+  margin-bottom: 0;
+}
+
+.quota-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quota-num {
+  font-weight: 500;
+}
+
+.quota-sub {
+  color: var(--td-text-color-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.quota-bar {
+  width: 100%;
+}
+
+.cell-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--td-text-color-secondary);
+}
+
+.cell-warn {
+  color: var(--td-warning-color);
+}
+
+.expire {
+  font-variant-numeric: tabular-nums;
+}
+
+.expire--warn {
+  color: var(--td-warning-color);
+}
+
+.expire--bad {
+  color: var(--td-error-color);
+}
+
+.acct-cards {
+  display: none;
+}
+
+/* ---------- 用量 ---------- */
+
+.usage-footnote {
+  margin: -4px 0 0;
+  font-size: 12px;
+  color: var(--td-text-color-secondary);
+}
+
+.usage-dash {
+  width: 100%;
+}
+
+.dash-frame {
+  width: 100%;
+  height: 420px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--td-bg-color-page);
+  display: block;
+}
+
+/* ---------- 窄屏 ---------- */
+
+@media (max-width: 720px) {
+  .topbar {
+    padding: 0 12px;
+    gap: 8px;
+    height: auto;
+    min-height: 52px;
+    flex-wrap: wrap;
+  }
+
+  .brand {
+    font-size: 14px;
+  }
+
+  .brand-sub {
+    display: none;
+  }
+
+  .tabs {
+    order: 3;
+    flex-basis: 100%;
+    padding: 4px 0 6px;
+  }
+
+  .tab {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .page {
+    padding: 14px 12px 32px;
+  }
+
+  .view-title {
+    font-size: 18px;
+  }
+
+  .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .acct-table {
+    display: none;
+  }
+
+  .acct-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .acct-card {
+    background: var(--td-bg-color-container);
+    border: 1px solid var(--td-component-stroke);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+
+  .acct-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .acct-card-body {
+    margin: 10px 0 0;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 12px;
+    font-size: 13px;
+  }
+
+  .acct-card-body dt {
+    color: var(--td-text-color-secondary);
+  }
+
+  .acct-card-body dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+}

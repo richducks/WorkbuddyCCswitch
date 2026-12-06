@@ -2,9 +2,11 @@
 """Verify the engineering gates without starting services or using live data."""
 
 import subprocess
+import tempfile
 import types
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 import verify
@@ -56,6 +58,49 @@ class ComposeGateTests(unittest.TestCase):
         self.assertEqual(len(restore), 1, commands)
         command = restore[0]
         self.assertIn("ccswitchwb-restore-ci", command)
+
+
+class FrontendGateTests(unittest.TestCase):
+    """S3-01：新控制台在宿主机构建，门禁在 pnpm 缺失或产物缺失时给出可操作的提示。"""
+
+    def test_missing_pnpm_fails_with_actionable_message(self):
+        with patch.object(verify, "shutil", types.SimpleNamespace(which=lambda tool: None)):
+            with self.assertRaisesRegex(SystemExit, "^frontend: required tool unavailable: pnpm$"):
+                verify.frontend_build()
+
+    def test_build_gate_requires_dist_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(verify, "WEB_DIST", Path(tmp) / "dist"), \
+                    patch.object(verify, "shutil", types.SimpleNamespace(which=lambda tool: "/usr/bin/pnpm")), \
+                    patch.object(verify, "run") as run:
+                with self.assertRaisesRegex(SystemExit, "^frontend: build produced no app/static/dist/index.html$"):
+                    verify.frontend_build(install=False)
+                self.assertEqual([call.args for call in run.call_args_list],
+                                 [("pnpm", "--dir", "frontend", "run", "build")])
+
+    def test_browser_gate_builds_missing_dist_before_running_e2e(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(verify, "WEB_DIST", Path(tmp) / "dist"), \
+                    patch.object(verify, "frontend_build") as build, patch.object(verify, "run") as run:
+                verify.browser()
+                build.assert_called_once_with()
+                self.assertEqual(run.call_args_list[-1].args, ("npm", "--prefix", "tests/browser", "test"))
+                # 产物已存在时不再重复构建。
+                (Path(tmp) / "dist").mkdir()
+                (Path(tmp) / "dist" / "index.html").write_text("<!doctype html>", encoding="utf-8")
+                build.reset_mock()
+                verify.browser()
+                build.assert_not_called()
+
+    def test_images_gate_builds_frontend_before_docker_build(self):
+        with patch.object(verify, "clean_checkout"), patch.object(verify, "frontend_build") as build, \
+                patch.object(verify, "run") as run:
+            verify.images()
+            commands = [call.args for call in run.call_args_list]
+            build.assert_called_once_with()
+            docker_builds = [index for index, command in enumerate(commands) if command[:2] == ("docker", "build")]
+            self.assertEqual(len(docker_builds), len(verify.IMAGES))
+            self.assertIn("scripts/build_gateway.py", commands[0])
 
 
 if __name__ == "__main__":
