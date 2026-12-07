@@ -48,7 +48,7 @@
 | S2-02 | P1 | 待办 | /api/v1 契约 + 类型生成 + 旧客户端兼容 |
 | S2-03 | P2 | 待办 | 补丁清单归档 |
 | S3-01 | P1 | 已合入并部署 PoC（2026-12-06 merge `5de4a73`） | Vue Web PoC 已上线 `http://127.0.0.1:18080/v2/`；状态、用量、同源 CSRF/RBAC 与离线构建通过门禁；旧入口 `/` 保留。真实登录态对照/UAT、独立复审和 CI 工作流实跑待完成 |
-| S3-02..S3-05 | P1-P3 | 待办 | 渐进迁移页 → Tauri → 移动 → 小程序 |
+| S3-02..S3-05 | P1-P3 | 待办 | 渐进迁移页 → Tauri（桌面端脚手架已入库 `5e16941`，见 Phase 7 记录；打包与三端验证未做）→ 移动 → 小程序 |
 | S4-01..S4-03 | P1-P2 | 待办 | 指标口径、迁移账本、采集结果分析 |
 | S5-01 | P2 | 待办 | AI 运维诊断（需独立授权） |
 
@@ -355,6 +355,15 @@
 - **勘察与委托准备：** 实现前的缝勘察与委托 prompt 已固化（scratch `ccswitchwb-media-split-prompt.md`）：media 符号在 controller.py 的行号（常量 L59-65、MediaReadWatch L68、MediaResponseBody L112、close_media_response L151、media_mcp_inflight_limit L165、media_mcp_gate L176、三方法 L497-616）；外部调用方 permissions.py / health.py:143 / console_routes.py:11；必须保持的测试缝：`ctrl.http` 整模块替换、`ctrl.MEDIA_MCP_TIMEOUT/MEDIA_MCP_POLL_SECONDS` patch（Media 子类 lambda 调用时解析）、`ctrl._MCP_GATE=None`、`ctrl.MediaResponseBody/close_media_response/MediaReadWatch` 模块级名、`console.media_*` 签名不变。方案沿用 accounts 模式（services/media.py + 无参 Media 子类 + callable 注入）。
 - **门禁证据：** 拆分前基线四套件全绿：test_media_isolation 19 OK（含新增 2 条）、test_console 51 OK、test_permissions 26 OK、test_health 10 OK；`verify.py python frontend compose` 退出 0（vue-tsc + Vite build、合成恢复 Compose 通过）；`build_gateway.py --go /home/sducks/Applications/go/bin/go --test-suite targeted` 退出 0（Go 未改动，例行验证）。browser 门禁按约定本轮跳过。
 - **状态、风险与回滚：** 生产 18080 冻结未动（未部署/未重启/未改配置或数据），演示 28180、QA 28080、s1-preview 未动。撤销本轮仅需 `git revert ed4229d`；无数据或配置回滚。接续点：codex 额度恢复（2026-12-06 13:55 CST）后，以已固化 prompt 派发 codex exec 执行 `app/services/media.py` 提取（Controller 单行委托 + 兼容别名），随后走独立复核 → 门禁 → 提交流程。
+
+### Phase 7：Tauri 桌面端脚手架复核、修复与提交（2026-12-07，主工作树）
+
+- **额度状态：** 门控脚本输出正常（sched=5451，elig=14，total=5451）。
+- **范围与结果：** 执行上轮（2026-12-07 07:17 终止记录）接续点——核对桌面端/跨平台半成品（Phase 7）完整性、过门禁后提交。半成品核对发现并修复两处缺陷：① `tauri.conf.json` 的 `build.frontendDist` 误为 `../../web/dist`，按 workspace 实际布局修正为 `../../../web/dist`（从 `src-tauri/` 到 `frontend/apps/web/dist` 需三级向上）；② `bundle.icon` 引用的 `icons/icon.png` 缺失（会导致 Tauri 构建失败），补生成 512×512 PNG 并将 icon 数组收敛为该单文件。新增 `src-tauri/.gitignore`（忽略 `target/` 构建产物约 1.1GB 与自动再生的 `gen/schemas`），Cargo.lock 按 Tauri app 惯例入库。
+- **验证证据：** venv 按 `requirements-verify.lock` 重建（uv venv + uv pip install，pip check 无冲突）；`verify.py python frontend compose` 退出 0（Python 三套件、vue-tsc + Vite build 产出 dist/index.html 与 assets/、compose 合成隔离恢复通过）；`cargo check` 退出 0（wbcc-desktop v0.1.0 可编译）；`build_gateway.py --go /home/sducks/Applications/go/bin/go --test-suite targeted` 退出 0（Go 零改动例行验证，网关二进制构建成功）。browser 门禁按约定本轮跳过（由固定树复验覆盖）。
+- **限制说明：** 本轮仅到 `cargo check` 级验证；未执行桌面端打包（`tauri build` release 编译耗时且需 webkit2gtk-4.1 等系统库），Linux deb/AppImage 与 macOS/Windows 三端均未构建，不声称跨平台已通过；桌面端运行时行为（加载 `/v2/` 同源页面）待打包产物后人工验收。前端 JS bundle 1.31MB（gzip 约 411KB，含 ECharts），按需引入/代码分割留给性能阶段。
+- **状态、风险与回滚：** 已提交 `5e16941`（12 files changed，+4550：方案文档、desktop 脚手架、pnpm-lock.yaml +129 行 desktop CLI 依赖），不 push。生产 18080 冻结未动（未部署/未重启/未改配置或数据），演示 28180、QA 28080、s1-preview 未动；本轮无任何生产/演示/QA 数据或配置变更。撤销仅需 `git revert 5e16941`。
+- **接续点：** 新 Goal 主线按 9 阶段清单继续未完成阶段（性能优化、测试验收、文档治理）；S2-01 media 服务提取在 codex 额度恢复后按已固化 prompt（scratch `ccswitchwb-media-split-prompt.md`）执行提取 → 独立复核 → 门禁 → 提交。
 
 ## 终止说明
 
