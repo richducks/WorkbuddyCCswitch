@@ -1,0 +1,14 @@
+{
+  "name": "@wbcc/desktop",
+  "version": "2.0.0",
+  "private": true,
+  "description": "CC Switch 控制台桌面端（Tauri 2）",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

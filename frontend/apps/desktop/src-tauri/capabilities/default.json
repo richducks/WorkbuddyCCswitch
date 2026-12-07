@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "仅窗口生命周期能力；不开放 shell / fs / http 插件，保持与 Web 端相同的权限边界",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

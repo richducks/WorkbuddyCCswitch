@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "CC Switch Console",
+  "version": "2.0.0",
+  "identifier": "com.workbuddy.ccswitch.console",
+  "build": {
+    "beforeBuildCommand": "pnpm --dir ../web build",
+    "frontendDist": "../../../../app/static/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "CC Switch 控制台",
+        "label": "main",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "url": "http://127.0.0.1:18080/v2/"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png"
+    ],
+    "shortDescription": "CC Switch 模型接入控制台",
+    "longDescription": "Hermes 模型接入控制台的桌面客户端，连接本地运行的 WorkBuddy 控制台服务。"
+  }
+}

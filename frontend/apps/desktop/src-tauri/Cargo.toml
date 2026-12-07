@@ -1,0 +1,18 @@
+[package]
+name = "wbcc-desktop"
+version = "2.0.0"
+description = "CC Switch Console Desktop"
+authors = ["Hermes"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "wbcc_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# 只启用 Tauri 核心；不引入 shell / fs / http 插件，桌面端与 Web 端保持同一权限边界。
+tauri = { version = "2", features = [] }
