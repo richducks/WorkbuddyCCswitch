@@ -38,6 +38,16 @@ class PermissionsTests(unittest.TestCase):
         self.app = self.build()
         self.client = self.app.test_client()
 
+    def test_text_task_history_requires_session_and_returns_sanitized_payload(self):
+        self.controller.recent_gateway_requests.return_value = {
+            "available": True, "items": [{"time": 1, "model": "fixture", "status": 401, "latencyMs": 9}]}
+        self.assertEqual(self.client.get("/api/text/tasks").status_code, 401)
+        self.login("admin", ADMIN_PASSWORD)
+        response = self.client.get("/api/text/tasks")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["items"][0]["status"], 401)
+        self.controller.recent_gateway_requests.assert_called_once_with()
+
     def build(self, password=ADMIN_PASSWORD, bind_ip="127.0.0.1", root=None):
         return build_permissions_app(self.controller, self.root if root is None else root,
                                      bootstrap_password=password, bind_ip=bind_ip)

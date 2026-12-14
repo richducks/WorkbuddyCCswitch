@@ -30,9 +30,9 @@ func TestReserveStoreHotReloadsOnMtimeChange(t *testing.T) {
 	if got := reserveFor("zero.json"); got != 0 {
 		t.Fatalf("zero.json reserve = %v, want 0", got)
 	}
-	// 未设置的账号返回默认保留额度。
-	if got := reserveFor("c.json"); got != defaultReserve {
-		t.Fatalf("c.json reserve = %v, want %v", got, defaultReserve)
+	// 未设置账号的默认规则：floor=300、trigger=1000。
+	if rule := lookupRuleForTest(t, "c.json"); rule.floor != 300 || rule.trigger != 1000 {
+		t.Fatalf("default rule = %+v, want floor 300 trigger 1000", rule)
 	}
 	// 变频格式：floor/trigger 各自生效。
 	if rule := lookupRuleForTest(t, "hv.json"); rule.floor != 21 || rule.trigger != 28 {
@@ -49,8 +49,8 @@ func TestReserveStoreHotReloadsOnMtimeChange(t *testing.T) {
 	if err := os.Remove("reserve.json"); err != nil {
 		t.Fatal(err)
 	}
-	if got := reserveFor("a.json"); got != defaultReserve {
-		t.Fatalf("after remove a.json reserve = %v, want %v", got, defaultReserve)
+	if got := reserveFor("a.json"); got != defaultReserveFloor {
+		t.Fatalf("after remove a.json reserve = %v, want %v", got, defaultReserveFloor)
 	}
 }
 
@@ -78,14 +78,14 @@ func TestReserveBlockedSkipsAccountBelowReserve(t *testing.T) {
 	if reserveBlocked(kept) {
 		t.Fatal("reserve 0 must not block")
 	}
-	// 未自定义：默认 100 生效，剩余 50 阻断、150 不阻断。
-	unset50 := &Account{Path: "unset.json", QuotaKnown: true, QuotaRemaining: 50}
-	if !reserveBlocked(unset50) {
-		t.Fatal("remaining 50 < default reserve 100 must block")
+	// 未自定义：默认 floor=300、trigger=1000（滞回），200 阻断、1100 不阻断。
+	unset200 := &Account{Path: "unset.json", QuotaKnown: true, QuotaRemaining: 200}
+	if !reserveBlocked(unset200) {
+		t.Fatal("remaining 200 < default floor 300 must block")
 	}
-	unset150 := &Account{Path: "unset.json", QuotaKnown: true, QuotaRemaining: 150}
-	if reserveBlocked(unset150) {
-		t.Fatal("remaining 150 >= default reserve 100 must not block")
+	unset1100 := &Account{Path: "unset.json", QuotaKnown: true, QuotaRemaining: 1100}
+	if reserveBlocked(unset1100) {
+		t.Fatal("remaining 1100 >= default trigger 1000 must not block")
 	}
 	// 额度未知或无限额度时不生效。
 	unknown := &Account{Path: "a.json", QuotaKnown: false, QuotaRemaining: 50}

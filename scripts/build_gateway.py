@@ -67,6 +67,7 @@ def main() -> None:
     patches.extend(overlay_dir / name for name in ("tests-reserve-compat.patch", "loopback-fixtures.patch"))
     # S1-04：预算与错误契约接入上游源码文件（main/messages/responses 等），须在其他补丁之后应用。
     patches.append(overlay_dir / "error-contract-wiring.patch")
+    patches.append(overlay_dir / "reserve-free-fallback.patch")
     overlay_go = sorted(overlay_dir.glob("*.go"))
     if not all(patch.is_file() for patch in patches) or not overlay_go:
         fail(f"overlay 不完整：{overlay_dir}")

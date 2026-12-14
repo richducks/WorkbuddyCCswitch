@@ -342,7 +342,8 @@ class Controller:
             private_write(self.labels_path, json.dumps(data, ensure_ascii=False))
 
     # ---------- reserve quotas (gateway hot-reloads ROOT/reserve.json) ----------
-    DEFAULT_RESERVE = 100.0
+    DEFAULT_RESERVE_FLOOR = 300.0
+    DEFAULT_RESERVE_TRIGGER = 1000.0
 
     @staticmethod
     def _reserve_num(value) -> float | None:
@@ -667,8 +668,8 @@ class Controller:
             # 评论：登录凭据（refresh token）到期日——网关续期保活每日 22:00 自动刷新全部账号
             # 并顺延到期时间；只有保活失效（账号离线/未扫码）才会逼近到期，面板据此提示补扫码。
             cred_expire_at = _epoch(a.get("refreshExpiresAt")) if a else None
-            # 变频保留参数：无自定义时默认 floor=trigger=100（无滞回，等同旧版静态保留线）
-            rule = reserves.get(name) or {"floor": self.DEFAULT_RESERVE, "trigger": self.DEFAULT_RESERVE}
+            # 变频保留参数：未自定义时最低保留 300，触发消耗 1000（滞回 300<remaining<1000）。
+            rule = reserves.get(name) or {"floor": self.DEFAULT_RESERVE_FLOOR, "trigger": self.DEFAULT_RESERVE_TRIGGER}
             accounts.append({
                 "file": name,
                 "checkinOnly": checkin_only,
@@ -676,6 +677,7 @@ class Controller:
                 "pinRank": pins.get(name, 0),
                 "seq": orders.get(name, 0),
                 "label": labels.get(name) or f"账号 {i} · {name}",
+                "customLabel": bool(labels.get(name)),
                 # 微信昵称：签到接口自动写入 status.json，与 label 不同时前端展示徽章。
                 "nickname": a.get("nickname") if a else None,
                 # reserveBlocked 由网关变频滞回逻辑计算：跌破最低保留值暂扣，补回到触发消耗值恢复）
@@ -732,6 +734,9 @@ class Controller:
     def usage_snapshot(self) -> dict:
         """Read the last successful snapshot without triggering imports."""
         return self.usage.snapshot()
+
+    def recent_gateway_requests(self) -> dict:
+        return self.usage.recent_gateway_requests()
 
     def usage_refresh(self) -> dict:
         """Increment the local ledger, then publish a validated snapshot atomically."""

@@ -1,0 +1,98 @@
+# R5-01 可选 overlay：只读挂载 Hermes 各 profile 的用量账本，供用量 ETL 归集
+# ChatGPT/Codex 直连用量（external_token_usage）。
+#
+# 用法（不改变基础栈，不加本 overlay 时容器内没有 /hermes-usage，ETL 安静跳过）：
+#   docker compose -f docker-compose.yml -f docker-compose.hermes-usage.yml config   # 只校验
+#   docker compose -f docker-compose.yml -f docker-compose.hermes-usage.yml up -d
+#
+# 边界（见 22_R5-架构与数据契约.md §2.1/§6）：
+#   * 只挂 state.db / state.db-wal / state.db-shm 三类文件，不挂整个 profile 目录，
+#     不挂 auth.json、.env 或任何会话正文；
+#   * 全部 read_only，ETL 以 mode=ro 打开，源库不会被写入；
+#   * create_host_path: false —— 源码路径缺失时 Docker 直接报错而不是静默建空目录，
+#     因此启用本 overlay 前需确认下列 profile 的 state.db 存在（缺失的行请删除或改路径）。
+services:
+  workbuddy-hermes:
+    environment:
+      HERMES_USAGE_DIR: "/hermes-usage"
+    volumes:
+      - type: bind
+        source: "${HOME}/.hermes/profiles/vibe-coding/state.db"
+        target: "/hermes-usage/vibe-coding.db"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/profiles/vibe-coding/state.db-wal"
+        target: "/hermes-usage/vibe-coding.db-wal"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/profiles/vibe-coding/state.db-shm"
+        target: "/hermes-usage/vibe-coding.db-shm"
+        read_only: true
+        bind: {create_host_path: false}
+
+      - type: bind
+        source: "${HOME}/.hermes/profiles/sducks/state.db"
+        target: "/hermes-usage/sducks.db"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/profiles/sducks/state.db-wal"
+        target: "/hermes-usage/sducks.db-wal"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/profiles/sducks/state.db-shm"
+        target: "/hermes-usage/sducks.db-shm"
+        read_only: true
+        bind: {create_host_path: false}
+
+      - type: bind
+        source: "${HOME}/.hermes/profiles/time-verdict/state.db"
+        target: "/hermes-usage/time-verdict.db"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/profiles/time-verdict/state.db-wal"
+        target: "/hermes-usage/time-verdict.db-wal"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/profiles/time-verdict/state.db-shm"
+        target: "/hermes-usage/time-verdict.db-shm"
+        read_only: true
+        bind: {create_host_path: false}
+
+      - type: bind
+        source: "${HOME}/.hermes/profiles/kingdee/state.db"
+        target: "/hermes-usage/kingdee.db"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/profiles/kingdee/state.db-wal"
+        target: "/hermes-usage/kingdee.db-wal"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/profiles/kingdee/state.db-shm"
+        target: "/hermes-usage/kingdee.db-shm"
+        read_only: true
+        bind: {create_host_path: false}
+
+      # 根库（无 profile 前缀的历史会话）如存在则一并挂载。
+      - type: bind
+        source: "${HOME}/.hermes/state.db"
+        target: "/hermes-usage/root.db"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/state.db-wal"
+        target: "/hermes-usage/root.db-wal"
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${HOME}/.hermes/state.db-shm"
+        target: "/hermes-usage/root.db-shm"
+        read_only: true
+        bind: {create_host_path: false}

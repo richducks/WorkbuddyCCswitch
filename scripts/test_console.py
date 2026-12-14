@@ -254,6 +254,32 @@ class ConsoleTests(unittest.TestCase):
                 self.assertEqual(json.loads(path.read_bytes()), {name: expected})
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_reserve_defaults_are_300_floor_and_1000_trigger(self):
+        name = "workbuddy-default.json"
+        (self.root / name).write_text("{}", encoding="utf-8")
+        (self.root / "workbuddy-status.json").write_text(json.dumps({
+            "accounts": [{"path": str(self.root / name), "nickname": "默认账号",
+                          "quotaRemaining": 500, "quotaKnown": True}],
+            "updatedAt": int(time.time()),
+        }), encoding="utf-8")
+        account = next(a for a in self.console.status()["accounts"] if a["file"] == name)
+        self.assertEqual(account["quota"]["reserve"], 300.0)
+        self.assertEqual(account["quota"]["trigger"], 1000.0)
+        self.assertEqual(account["label"], f"账号 1 · {name}")
+
+    def test_reserve_tooltips_and_fallback_match_defaults(self):
+        # 评论1：提示文案与前端兜底值必须跟网关/控制器的 300/1000 一致。
+        html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("0 表示不保留，默认 300", html)
+        self.assertIn("只有剩余积分低于该值才暂停调度", html)
+        self.assertIn("1000 是恢复阈值，不是暂停阈值", html)
+        self.assertIn("默认 1000，且不得低于最低保留值", html)
+        self.assertIn("低于 1000 但高于最低保留值不会暂停", html)
+        self.assertNotIn("0 表示不保留，默认 100", html)
+        self.assertNotIn("默认与最低保留值相同", html)
+        self.assertIn("q && q.reserve != null ? q.reserve : 300", html)
+        self.assertIn("q && q.trigger != null ? q.trigger : (q && q.reserve != null ? reserve : 1000)", html)
+
     def test_reserve_hysteresis_params(self):
         name = "workbuddy.json"
         # 变频方案：floor=最低保留值，trigger=触发消耗值；trigger < floor 校验拒绝。
@@ -455,6 +481,36 @@ class ConsoleTests(unittest.TestCase):
             self.console.remove_account("../escape.json")
         with self.assertRaisesRegex(ValueError, "凭据文件不存在"):
             self.console.remove_account(name)
+
+    def test_disabled_account_marker_operations_still_work(self):
+        # 网关暂停的账号凭据被改名为 <file>.disabled；池/自动签到/移除只动旁路
+        # 文件，必须照常可用，否则控制台「代签到」会误报「凭据文件不存在」。
+        name = "workbuddy2.json"
+        (self.root / (name + ".disabled")).write_text("{}")
+        self.console.set_account_pool(name, checkin_only=True)
+        self.assertTrue((self.root / (name + ".checkin-only")).is_file())
+        self.assertTrue(self.console.set_account_auto_checkin(name, True))
+        self.assertTrue((self.root / (name + ".auto-checkin")).is_file())
+        with self.assertRaisesRegex(ValueError, "凭据文件不存在"):
+            self.console.set_account_pool("workbuddy9.json", checkin_only=True)
+        self.console.remove_account(name)
+        self.assertFalse((self.root / (name + ".disabled")).exists())
+        self.assertTrue((self.root / ".disabled" / name).is_file())
+
+    def test_resume_login_accepts_gateway_disabled_credential(self):
+        # 暂停账号（凭据为 <file>.disabled）允许继续扫码；登录写回凭据后清掉
+        # .disabled 残留，避免账号一直停留在暂停态。
+        name = "workbuddy2.json"
+        (self.root / (name + ".disabled")).write_text("{}")
+        proc = Mock(stdout=io.StringIO(), poll=lambda: None)
+        with patch.object(ctrl.subprocess, "Popen", return_value=proc) as spawn, \
+                patch.object(ctrl.threading, "Thread"):
+            result = self.console.add_account(file=name, checkin_only=False)
+        self.assertEqual(spawn.call_args.args[0][3], name)  # [BIN, "login", "-auth", file]
+        (self.root / name).write_text("{}")  # 模拟扫码成功写回凭据
+        self.console._pump(self.console.sessions[result["sessionId"]])
+        self.assertFalse((self.root / (name + ".disabled")).exists())
+        self.assertTrue((self.root / name).is_file())
 
     def test_set_account_pool_rejects_move_while_login_is_active(self):
         name = "workbuddy2.json"

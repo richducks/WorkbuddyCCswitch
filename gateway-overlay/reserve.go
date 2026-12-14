@@ -20,8 +20,13 @@ import (
 // 与 main.go 的 statusSnapshotFile 一致：网关工作目录即 ROOT。
 const reserveJSONPath = "reserve.json"
 
-// defaultReserve：账号未自定义时的最低保留值默认值（积分）；触发消耗值默认与它相同（无滞回）。
-const defaultReserve = 100.0
+// 账号未自定义时的默认变频参数：最低保留 300，触发消耗 1000（滞回）。
+const (
+	defaultReserveFloor   = 300.0
+	defaultReserveTrigger = 1000.0
+	// 兼容上游测试对旧常量名的引用；语义为新的最低保留默认值。
+	defaultReserve = defaultReserveFloor
+)
 
 // reserveRule 单账号变频保留参数。
 type reserveRule struct {
@@ -101,16 +106,16 @@ func parseReserveRule(value json.RawMessage) (reserveRule, bool) {
 	return reserveRule{floor: floor, trigger: trigger}, true
 }
 
-// ruleForLocked 返回账号变频参数（须持有 mu）；未自定义时返回默认值（floor=trigger=100，无滞回）。
+// ruleForLocked 返回账号变频参数（须持有 mu）；未自定义时返回默认值（floor=300，trigger=1000）。
 func (r *reserveStore) ruleForLocked(name string) reserveRule {
 	r.loadLocked()
 	if rule, ok := r.reserves[name]; ok {
 		return rule
 	}
-	return reserveRule{floor: defaultReserve, trigger: defaultReserve}
+	return reserveRule{floor: defaultReserveFloor, trigger: defaultReserveTrigger}
 }
 
-// reserveFor 返回账号的最低保留值（积分数；未自定义时返回默认值，显式 0 表示不保留）。
+// reserveFor 返回账号的最低保留值（积分数；未自定义时为 300，显式 0 表示不保留）。
 func reserveFor(name string) float64 {
 	reserveConfig.mu.Lock()
 	defer reserveConfig.mu.Unlock()

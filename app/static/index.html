@@ -5,11 +5,13 @@
 <meta name="wb-csrf" content="">
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Hermes 模型接入控制台</title>
+<link rel="stylesheet" href="/v2/assets/tabler-1.8.1.css">
 <style>
   :root {
-    --bg: #0d1117; --panel: #161b22; --panel-2: #1c2330;
-    --fg: #e6edf3; --muted: #8b949e; --border: #30363d;
-    --accent: #58a6ff; --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+    /* 深色采用 Dark Reader 默认配色：背景 #181a1b / 文字 #e8e6e3 / 边框 #776e62。 */
+    --bg: #181a1b; --panel: #232526; --panel-2: #2b2e2f;
+    --fg: #e8e6e3; --muted: #b3aca3; --border: #776e62;
+    --accent: #88b3ff; --ok: #7bc98a; --warn: #d9b45b; --bad: #e07b76;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -57,32 +59,62 @@
   .reserveBatch { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; align-items: flex-end; }
   .reserveBatchTitle { flex-basis: 100%; color: var(--muted); font-size: 12px; }
   .reserveBatch .reserveInput { width: 64px; }
-  .reserveCell { display: flex; flex-direction: column; gap: 4px; }
+  /* 评论3：保留积分做成分栏结构——最低保留值在左、触发消耗值在右 */
+  .reserveCell { display: flex; flex-direction: row; gap: 8px; align-items: flex-end; }
   .reserveField { display: flex; flex-direction: column; gap: 2px; color: var(--muted); font-size: 11px; }
+  .reserveField > span { white-space: nowrap; }
   .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
   .spacer { flex: 1; }
   .media-panel-link { color: var(--accent); text-decoration: none; font-weight: 600; }
   .media-panel-link:hover { text-decoration: underline; }
   .media-panel-frame { width: 100%; height: 72vh; min-height: 480px; border: 0; border-radius: 10px; background: #0d1117; display: block; }
+  /* 评论1（媒体账号管理）：账号池改为本页原生渲染，去掉 iframe「系统套系统」。
+     显式覆盖 display:block，否则 [hidden] 会被上面的 author 规则压掉。 */
+  #mediaPanelFrame[hidden] { display: none !important; }
+  #mediaNativeView .bar { margin: 0 0 12px; }
+  #mediaNativeView .wb-kpis { margin: 0 0 16px; }
+  #mediaNativeView .acctSub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  /* 评论：Excel 式表头排序——点击列标题在升序/降序间切换 */
+  .sortTitle { cursor: pointer; user-select: none; }
+  .sortTitle::after { content: '⇅'; margin-left: 4px; font-size: 10px; opacity: .45; }
+  .sortTitle:hover { color: var(--accent); }
+  .sortTitle.asc::after { content: '↑'; opacity: 1; color: var(--accent); }
+  .sortTitle.desc::after { content: '↓'; opacity: 1; color: var(--accent); }
   .srcDot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
   .srcOnline { background: var(--ok); box-shadow: 0 0 0 3px rgba(63,185,80,.18); }
   .srcOffline { background: var(--muted); box-shadow: 0 0 0 3px rgba(139,148,158,.18); }
   .srcDead { background: var(--bad); box-shadow: 0 0 0 3px rgba(248,81,73,.18); }
   .srcUnknown { background: var(--warn); box-shadow: 0 0 0 3px rgba(210,153,34,.18); }
+  /* 评论1：来源与状态拆成两列——状态用文字+圆点，表头提供按状态筛选 */
+  .statusFilter { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
+  .statusFilter select { font: inherit; font-size: 12px; padding: 4px 6px; color: var(--fg);
+                         background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; }
+  .statusText.srcOnline { color: var(--ok); }
+  .statusText.srcOffline { color: var(--muted); }
+  .statusText.srcDead { color: var(--bad); }
+  .statusText.srcUnknown { color: var(--warn); }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .table-wrap { overflow-x: auto; }
+  .table-wrap.drag-x { cursor: grab; scrollbar-width: thin; }
+  .table-wrap.drag-x.is-dragging { cursor: grabbing; user-select: none; }
+  .table-wrap.drag-x.is-dragging * { user-select: none; }
+  .account-nick { color: var(--fg); white-space: nowrap; }
+  .account-nick .muted { color: var(--muted); }
   th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px;
        border-bottom: 1px solid var(--border); padding: 8px 10px; white-space: nowrap; }
   td { border-bottom: 1px solid var(--border); padding: 11px 10px; vertical-align: middle; }
+  /* Tabler 的表格规则会把 td 文字钉成深色 oklch(0.2686 0 0)，深色主题下与背景同色看不清；显式跟随主题前景色。 */
+  #rescanCard td { color: var(--fg); }
   #acctCard td, #checkinOnlyCard td { vertical-align: top; }
-  #acctCard { --account-title-height: 50px; }
+  #acctCard { --account-title-height: 50px; container: account-pool / inline-size; color: var(--fg); }
   /* 标题与操作栏合并为一个粘性头部：长表格滚动时按钮随标题保持可见，
      --account-title-height 需与头部实际高度一致（表头 sticky top 引用该值） */
   .acctHead { position: sticky; top: 0; z-index: 3; background: var(--panel);
               display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px;
               padding: 4px 0; margin: 0; }
-  .acctHead h2 { margin: 0; line-height: 22px; flex: 0 1 auto; }
-  .acctHead .acctBarTop { margin-top: 0; flex: 1; gap: 6px; }
+  .acctHead h2 { margin: 0; line-height: 22px; flex-wrap: wrap; color: var(--fg); }
+  .acctHead .acctBarTop { margin-top: 0; flex: 1 1 max-content; gap: 6px; }
+  .acctHead .acctBarTop > :is(button, label) { white-space: nowrap; }
   @media (min-width: 641px) and (pointer: fine) {
     .acctHead .acctBarTop button { padding-block: 4px; }
   }
@@ -134,6 +166,8 @@
   .modalCopy { width: 100%; background: var(--panel); color: var(--fg); border: 1px solid var(--border);
                border-radius: 8px; padding: 8px; font: inherit; resize: vertical; }
   #modelIds { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  /* Tabler 的 .card 会把卡片文字钉成深色 oklch(0.2686 0 0)，深色主题下与背景同色；此处显式跟随主题前景色。 */
+  #modelsCard { color: var(--fg); }
   #modelIds code { overflow-wrap: anywhere; }
   .provider-row a { color: var(--accent); text-decoration: none; }
   .provider-row a:hover { text-decoration: underline; }
@@ -150,11 +184,12 @@
   .toast.err { border-left-color: var(--bad); }
   .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: none;
               align-items: center; justify-content: center; z-index: 40; padding: 20px; }
-  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
-           padding: 22px; width: min(620px, 100%); max-height: 88vh; overflow: auto; }
-  .modal h3 { margin: 0 0 6px; font-size: 17px; }
-  .modal .steps { color: var(--muted); font-size: 12.5px; margin-bottom: 14px; }
-  .modal a { color: var(--accent); word-break: break-all; }
+  :is(.modal, .wb-login-dialog) { background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+                                 padding: 22px; width: min(620px, 100%); max-height: 88vh; overflow: auto; }
+  :is(.modal, .wb-login-dialog) h3 { margin: 0 0 6px; font-size: 17px; }
+  :is(.modal, .wb-login-dialog) .steps { color: var(--muted); font-size: 12.5px; margin-bottom: 14px; }
+  :is(.modal, .wb-login-dialog) a { color: var(--accent); word-break: break-all; }
+  .wb-login-dialog, .wb-login-dialog h3 { color: var(--fg); }
   .step-num { display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center;
               border-radius: 50%; background: rgba(88,166,255,.15); color: var(--accent); font-size: 11px; margin-right: 5px; }
   .media-site-opt { display: inline-flex; align-items: center; gap: 6px; margin-right: 18px; cursor: pointer; }
@@ -234,14 +269,11 @@
     .sidenav a.active { border-color: var(--accent); }
   }
   @media (min-width: 641px) {
-    /* An overflow container would trap the sticky table headings inside the table. */
-    #acctCard .account-table { overflow: visible; }
-    #acctCard thead { position: sticky; top: var(--account-title-height); z-index: 2; background: var(--panel);
-                     box-shadow: inset 0 -1px var(--border); }
     #acctCard :is(th, td) { padding-inline: 4px; }
     #acctCard td { overflow-wrap: anywhere; }
     #acctCard .quota { white-space: normal; }
   }
+
   @media (max-width: 640px), (pointer: coarse) {
     body { font-size: 15px; }
     button, .sidenav a, .reserveInput, .usage-date select, .usage-date input[type="date"] { min-height: 44px; }
@@ -266,6 +298,37 @@
     .account-table td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 12px; }
     .account-table .quota { white-space: normal; }
   }
+  #acctTableWrap .statusText { background: none; box-shadow: none; white-space: nowrap; }
+  #acctTableWrap .sortTitle { padding: 0; border: 0; background: transparent; color: inherit;
+                              font: inherit; white-space: nowrap; }
+  #acctTableWrap .sortTitle:hover { color: var(--accent); }
+  /* 以卡片实际宽度为准：侧栏展开或内嵌窗口缩小时，不能把十列硬塞进表格。 */
+  @container account-pool (width > 1040px) {
+    #acctTableWrap { overflow: visible; }
+    #acctTableWrap thead { position: sticky; top: var(--account-title-height); z-index: 2; background: var(--panel);
+                          box-shadow: inset 0 -1px var(--border); }
+    #acctTableWrap .rescanBtn { white-space: nowrap; }
+  }
+  @container account-pool (width <= 1040px) {
+    #acctTableWrap :is(table, thead, tbody) { display: block; }
+    #acctTableWrap thead { position: static; width: auto; height: auto; clip-path: none; }
+    #acctTableWrap thead tr { display: flex; flex-wrap: wrap; gap: 6px; padding-block: 4px 10px; }
+    #acctTableWrap th { padding: 0; border: 0; }
+    #acctTableWrap th:not(:has(.sortTitle)) { display: none; }
+    #acctTableWrap .sortTitle { padding: 3px 7px; border: 1px solid var(--border); background: var(--panel-2); }
+    #acctTableWrap tbody tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+                              gap: 8px 12px; padding: 12px 0; border-top: 1px solid var(--border); border-bottom: 0; }
+    #acctTableWrap tbody td { padding: 0; min-width: 0; border: 0; overflow-wrap: anywhere; }
+    #acctTableWrap td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 12px; }
+    #acctTableWrap .seqCell { text-align: left; }
+    #acctTableWrap .reserveField { min-width: 0; }
+    #acctTableWrap .reserveInput { max-width: 100%; }
+    #acctTableWrap :is(.acctActionsCell, .empty[colspan]) { grid-column: 1 / -1; }
+    #acctTableWrap .account-actions { width: auto; flex-wrap: wrap; }
+  }
+  @container account-pool (width <= 620px) {
+    #acctTableWrap tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   #qrCanvasWrap canvas {
     display: block;
     margin: 4px auto;
@@ -273,20 +336,76 @@
     max-width: 100%;
     height: auto;
   }
+/* Tabler dashboard shell; existing business views retain their CSS. */
+.wrap.layout{max-width:none;width:100%;padding:12px 16px 40px;gap:16px;--nav-width:244px}
+#sidenav{flex:0 0 var(--nav-width);width:var(--nav-width);max-height:calc(100dvh - 24px);top:12px;gap:4px;padding:10px 9px;min-width:0;overflow:auto;scrollbar-width:thin}
+#sidenav .wb-brand{display:flex;align-items:center;gap:9px;padding:8px 6px 12px;font-size:15px;font-weight:700;white-space:nowrap;color:var(--fg)}
+#sidenav .wb-mark{display:grid;place-items:center;flex:0 0 34px;height:34px;border-radius:8px;background:#206bc4;color:white;font-size:13px;font-weight:800}
+#sidenav .nav-group{display:block}
+#sidenav .wb-group{width:100%;display:flex;align-items:center;gap:8px;padding:8px 6px;text-align:left;background:transparent;border:0;color:var(--fg);font-weight:600}
+#sidenav .wb-group:hover{background:var(--panel-2)}
+#sidenav .wb-icon{flex:0 0 24px;text-align:center;color:var(--accent);font-size:15px}
+#sidenav .wb-chevron{margin-left:auto;color:var(--muted)}
+#sidenav .wb-children{padding:1px 0 5px 15px;border-left:1px solid var(--border);margin-left:17px}
+#sidenav a.nav-link{display:block;border:0;background:transparent;padding:6px 9px;white-space:normal;font-size:13px;line-height:1.45}
+#sidenav a.nav-link.active{background:rgba(32,107,196,.23);color:var(--accent);font-weight:650}
+#sidenav .wb-resizer{display:block;position:sticky;bottom:0;flex:none;width:100%;height:20px;min-height:20px;cursor:ew-resize;touch-action:none;background:var(--panel);border:1px dashed var(--border);color:var(--muted);font-size:10px;padding:0}
+#sidenav[data-compact="true"]{flex-basis:64px;width:64px;padding:8px 5px;overflow-x:hidden}
+#sidenav[data-compact="true"] :is(.wb-label,.wb-chevron,.wb-children,.wb-resizer){display:none!important}
+#sidenav[data-compact="true"] .wb-group{justify-content:center;padding:10px 0}
+#sidenav[data-compact="true"] .wb-brand{justify-content:center;padding-inline:0}
+.main{flex:1 1 0;min-width:0}
+@media(max-width:920px){
+ .wrap.layout{padding:10px;gap:12px}
+ #sidenav,#sidenav[data-compact="true"]{position:static;width:100%;flex:none;max-height:none;overflow:visible;display:flex;flex-direction:column;align-items:stretch}
+ #sidenav .wb-resizer{display:none}
+ #sidenav .wb-children{display:flex;flex-wrap:wrap;gap:4px;padding:4px 0 4px 9px}
+ #sidenav a.nav-link{padding:8px;min-height:34px}
+ #sidenav[data-compact="true"] .wb-brand{display:none}
+ #sidenav[data-compact="true"]{flex-direction:row;flex-wrap:wrap}
+ #sidenav[data-compact="true"] .nav-group{flex:1}
+}
+
+.wb-page-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.wb-page-head h2{font-size:22px;margin:5px 0}.wb-page-head .bar{margin:0}
+.wb-crumb{color:var(--muted);font-size:12px;margin-bottom:8px}
+.wb-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:12px;margin:12px 0 24px}
+.wb-kpis>div{padding:18px;border:1px solid var(--border);background:var(--panel-2);border-radius:9px;min-width:0}
+.wb-kpis small,.wb-quick small{display:block;color:var(--muted);font-size:12px;margin-bottom:8px}
+.wb-kpis strong{font-size:24px;color:var(--fg);overflow-wrap:anywhere}
+.wb-quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:10px}
+.wb-quick a{display:block;padding:16px;border:1px solid var(--border);border-radius:8px;color:var(--accent);font-weight:600;text-decoration:none;background:var(--panel-2)}
+.wb-quick small{margin:6px 0 0;font-weight:400}
+.wb-quick a:hover{border-color:var(--accent)}
+.wb-local-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--border);margin-bottom:8px}
+.wb-local-tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;padding:9px 14px;color:var(--muted)}
+.wb-local-tabs button[aria-selected=true]{border-color:var(--accent);color:var(--accent);font-weight:600}
+/* Tabler 会把 .card / 单元格 / 标题文字钉成深色，深色主题下媒体面板整页黑字黑底；作用域仅限本页。 */
+#mediaPanelPage { color: var(--fg); }
+#mediaPanelPage td { color: var(--fg); }
+#mediaPanelPage :is(h2, h3) { color: inherit; }
+#mediaPanelPage{padding:12px 14px}#mediaPanelPage .media-panel-frame{height:calc(100dvh - 205px);min-height:0;background:var(--panel);border-radius:0}
+:root[data-wb-theme=light]{--bg:#f4f6fa;--panel:#fff;--panel-2:#f0f3f8;--fg:#182433;--muted:#526177;--border:#d5dde8;--accent:#1765ba;--ok:#168346;--warn:#986000;--bad:#c43131}
+#themeSelect{min-width:64px;font-size:12px;background:var(--panel);color:var(--accent);border:1px solid var(--border);border-radius:999px;padding:4px 12px;cursor:pointer}
+@media(max-width:920px){.wb-page-head h2{font-size:19px}}
 </style>
 </head>
 <body>
 <div class="wrap layout">
-  <nav class="sidenav" id="sidenav" aria-label="模块导航" v-cloak>
-    <!-- 导航由 script 底部的 NAV_TABS 配置经 Vue 渲染：增删/排序模块只改配置数组。
-         首个导航项是默认标签页；media:true 的项随媒体权限响应式显隐。 -->
-    <div class="nav-group" v-for="group in groups" :key="group.title">
-      <div class="nav-title">{{ group.title }}</div>
-      <a v-for="item in group.items" :key="item.nav || item.id || item.tab" :href="'#' + item.tab" :id="item.id || null"
-         :data-nav="item.nav || item.tab" :data-panel="item.panel || null"
-         :class="{ active: active === (item.nav || item.tab) }" :aria-current="active === (item.nav || item.tab) ? 'page' : null"
-         :hidden="item.media && !mediaAllowed" @click.prevent="activate($event)">{{ item.label }}</a>
+  <nav class="sidenav navbar-nav" id="sidenav" aria-label="模块导航" v-cloak>
+    <div class="wb-brand"><span class="wb-mark" aria-hidden="true">WB</span><span class="wb-label">CCswitchWB</span></div>
+    <div class="nav-group" v-for="group in groups" :key="group.title" :hidden="group.items.every(item => item.media) && !mediaAllowed">
+      <button type="button" class="wb-group nav-link" :title="group.title" :aria-label="group.title" :aria-expanded="!compact && opened[group.title]" @click="toggleGroup(group.title)">
+        <span class="wb-icon" aria-hidden="true">{{ group.icon }}</span><span class="wb-label">{{ group.title }}</span><span class="wb-chevron" aria-hidden="true">{{ opened[group.title] ? '⌄' : '›' }}</span>
+      </button>
+      <div class="wb-children" v-show="opened[group.title]">
+        <a class="nav-link" v-for="item in group.items" :key="item.nav || item.id || item.tab" :href="'#' + item.tab" :id="item.id || null"
+           :data-nav="item.nav || item.tab" :data-panel="item.panel || null"
+           :class="{ active: active === (item.nav || item.tab) }" :aria-current="active === (item.nav || item.tab) ? 'page' : null"
+           :hidden="item.media && !mediaAllowed" @click.prevent="activate($event)">{{ item.label }}</a>
+      </div>
     </div>
+    <button class="wb-resizer" id="navResize" type="button" title="拖动调整导航宽度，左右方向键微调" aria-label="调整导航宽度">↔ 拖动调整宽度</button>
   </nav>
   <div class="main">
   <header>
@@ -303,6 +422,7 @@
     </div>
     <div class="meta header-actions">
       <button class="pill" type="button" id="navToggle" aria-controls="sidenav" aria-expanded="true" aria-label="隐藏模块导航">隐藏导航</button>
+      <button class="pill" type="button" id="themeSelect" aria-label="界面主题" aria-pressed="true">深色</button>
       <a class="pill" id="permissionsLink" href="/security/" hidden>权限管理</a>
       <a class="pill" id="logoutLink" href="/logout/" hidden>退出</a>
     </div>
@@ -310,6 +430,16 @@
   <p class="hint" id="loadError" role="status" hidden>无法读取控制台状态。请稍后重试。</p>
 
   <div class="grid">
+    <section class="card wide" id="workbenchCard" hidden>
+      <div class="wb-page-head"><div><div class="wb-crumb">工作台 / 运行总览</div><h2>AI 网关运营总览</h2></div></div>
+      <div class="wb-kpis"><div><small>文本网关</small><strong id="workbenchGateway">读取中</strong></div><div><small>文本账号总数</small><strong id="workbenchAccounts">—</strong></div><div><small>媒体服务</small><strong id="workbenchMedia">读取中</strong></div></div>
+      <h3>快捷入口</h3><div class="wb-quick"><a href="#acctCard">微信账号池 →</a><a href="#checkinOnlyCard">代签到 →</a><a href="#mediaCard" id="workbenchMediaLink" hidden>媒体服务 →</a><a href="#usageCard">用量复盘 →</a></div>
+    </section>
+    <section class="card wide" id="systemCard" hidden>
+      <div class="wb-crumb">系统管理 / 服务状态</div><h2>服务状态</h2>
+      <div class="wb-kpis"><div><small>文本网关</small><strong id="systemGateway">—</strong></div><div><small>媒体服务</small><strong id="systemMedia">—</strong></div></div>
+      <div class="wb-quick"><a href="/readyz" target="_blank" rel="noopener">网关就绪检查 ↗</a><a href="/security/" id="systemPermissions" hidden>权限管理 →</a></div>
+    </section>
     <section class="card wide" id="providersCard" hidden>
       <h2>模型提供商</h2>
       <div class="provider-row"><strong>WorkBuddy Gateway</strong> <a href="#acctCard">前往微信账号池</a></div>
@@ -335,6 +465,7 @@
           <button class="primary" id="addBtn">＋ 添加微信账号</button>
           <button class="primary" id="checkinAllBtn" disabled>一键签到</button>
           <button id="toggleListBtn" aria-expanded="true">隐藏列表</button>
+          <label class="statusFilter">状态 <select id="acctStatusFilter" aria-label="按在线状态筛选账号"><option value="">全部</option><option value="online">在线</option><option value="offline">离线</option><option value="unknown">未知</option></select></label>
           <span class="spacer"></span>
           <button id="refreshBtn">刷新状态</button>
         </div>
@@ -346,17 +477,17 @@
       </div>
       <div class="reserveBatch" id="reserveBatch">
         <span class="reserveBatchTitle">批量应用到所有账号</span>
-        <label class="reserveField"><span>触发消耗值</span><input type="number" min="0" step="any" class="reserveInput" id="reserveAllTrigger" placeholder="触发" aria-label="批量触发消耗值" title="一键配置：把所有账号的触发消耗值设为该值（积分补回到该值重新承接调度，空调升回 28 度再启动）"></label>
-        <label class="reserveField"><span>最低保留值</span><input type="number" min="0" step="any" class="reserveInput" id="reserveAllFloor" placeholder="保留" aria-label="批量最低保留值" title="一键配置：把所有账号的最低保留值设为该值（跌破即暂停调度，空调降到 21 度停机）；0 表示不保留"></label>
+        <label class="reserveField"><span>最低保留值</span><input type="number" min="0" step="any" class="reserveInput" id="reserveAllFloor" placeholder="保留" aria-label="批量最低保留值" title="一键配置：把所有账号的最低保留值设为该值（只有低于该值才暂停调度，空调降到 21 度停机）；1000 是恢复阈值，不是暂停阈值；0 表示不保留"></label>
+        <label class="reserveField"><span>触发消耗值</span><input type="number" min="0" step="any" class="reserveInput" id="reserveAllTrigger" placeholder="触发" aria-label="批量触发消耗值" title="一键配置：把所有账号的触发消耗值设为该值（恢复阈值；账号被暂扣后补回到该值才重新承接调度，低于 1000 但高于最低保留值不会暂停，空调升回 28 度再启动）"></label>
         <button type="button" class="sm" id="reserveAllBtn">应用批量设置</button>
       </div>
       <div class="table-wrap account-table" id="acctTableWrap">
       <table>
         <thead><tr>
-          <th class="seqTh" title="拖动序号调整消耗顺序：置顶账号按序号优先；未置顶账号按最早到期批次优先，序号仅在到期相同时决定先后">序号</th>
-          <th>账号</th><th>来源 / 状态</th><th>额度（积分）</th><th>保留积分</th><th>今日签到</th><th>自动签到</th><th>置顶</th><th>操作</th>
+          <th class="seqTh" title="拖动序号调整消耗顺序：置顶账号按序号优先；未置顶账号按最早到期批次优先，序号仅在到期相同时决定先后"><button type="button" class="sortTitle" data-table="acct" data-key="seq">序号</button></th>
+          <th><button type="button" class="sortTitle" data-table="acct" data-key="account">账号</button></th><th><button type="button" class="sortTitle" data-table="acct" data-key="label">备注</button></th><th><button type="button" class="sortTitle" data-table="acct" data-key="status">状态</button></th><th><button type="button" class="sortTitle" data-table="acct" data-key="quota">剩余积分</button></th><th>保留积分</th><th><button type="button" class="sortTitle" data-table="acct" data-key="checkin">今日签到</button></th><th><button type="button" class="sortTitle" data-table="acct" data-key="auto">自动签到</button></th><th><button type="button" class="sortTitle" data-table="acct" data-key="pin">置顶</button></th><th>操作</th>
         </tr></thead>
-        <tbody id="acctBody"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
+        <tbody id="acctBody"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
       </table>
       </div>
       <div class="hint">按账号勾选自动签到。北京时间 08:00–09:30 随机签到，失败在 09:30–10:00 重试。取消勾选不影响手动签到。</div>
@@ -375,12 +506,24 @@
       <div class="hint" id="batchCheckinResults" aria-live="polite" style="white-space:pre-wrap" hidden></div>
     </section>
 
+    <!-- 评论2：文本服务 / 待重新扫码 -->
+    <section class="card wide" id="rescanCard" hidden>
+      <h2>待重新扫码 <span class="n" id="rescanCount"></span></h2>
+      <div class="hint">微信账号池只保留在线账号；下列账号离线或状态未知，需本人重新扫码恢复。点击「在此账号上继续扫码」即可沿用原凭据文件写回。</div>
+      <div class="table-wrap account-table drag-x">
+        <table>
+          <thead><tr><th>微信名</th><th>备注 / 凭据</th><th>状态 / 原因</th><th>操作</th></tr></thead>
+          <tbody id="rescanBody"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="card wide" id="checkinOnlyCard" hidden>
       <h2>代签到 <span class="n" id="checkinOnlyCount"></span></h2>
       <div class="hint">勾选后仅参加自动签到。移入微信账号池后，模型调用可以消耗其积分。</div>
       <div class="table-wrap account-table">
         <table>
-          <thead><tr><th>账号</th><th>来源 / 状态</th><th>额度（积分）</th><th>今日签到</th><th>自动签到</th><th>操作</th></tr></thead>
+          <thead><tr><th><span class="sortTitle" data-table="checkinOnly" data-key="label">账号</span></th><th><span class="sortTitle" data-table="checkinOnly" data-key="source">来源 / 状态</span></th><th><span class="sortTitle" data-table="checkinOnly" data-key="quota">剩余积分</span></th><th><span class="sortTitle" data-table="checkinOnly" data-key="checkin">今日签到</span></th><th><span class="sortTitle" data-table="checkinOnly" data-key="auto">自动签到</span></th><th>操作</th></tr></thead>
           <tbody id="checkinOnlyBody"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
         </table>
       </div>
@@ -430,36 +573,40 @@
     </section>
 
     <section class="card wide" id="mediaCard" hidden>
-      <h2>媒体管理（生图 / 生视频）</h2>
-      <div class="kv">
-        <div class="k">服务状态</div><div class="v" id="mediaStatus">--</div>
-        <div class="k">账号池</div><div class="v" id="mediaAccounts">--</div>
+      <div class="wb-page-head"><div><div class="wb-crumb">媒体服务 / 运行总览</div><h2>媒体运营总览</h2><p class="hint">生图、生视频及媒体账号统一管理</p></div><div class="bar"><button id="refreshMediaBtn">刷新</button><button class="primary" id="addMediaAccountBtn" hidden>＋ 添加账号</button></div></div>
+      <div class="wb-kpis"><div><small>服务状态</small><strong id="mediaStatus">—</strong></div><div><small>账号总数</small><strong id="mediaTotal">—</strong></div><div><small>就绪账号</small><strong id="mediaHealthy">—</strong></div><div><small>待检查账号</small><strong id="mediaUnready">—</strong></div></div>
+      <p class="hint" id="mediaAccounts">读取中</p>
+      <h3>运营入口</h3><div class="wb-quick media-quick">
+        <a id="mediaPanelLink" href="#mediaPanelPage" data-open-panel="accounts">账号管理 <small>账号池 / 代理池</small></a>
+        <a href="#mediaPanelPage" data-open-panel="taskscenter">任务中心 <small>任务状态与结果</small></a>
+        <a href="#mediaPanelPage" data-open-panel="models">模型管理 <small>档位 / 规则 / 限流</small></a>
+        <a href="#mediaPanelPage" data-open-panel="usage">积分与用量 <small>统计 / 积分 / 趋势</small></a>
+        <a href="#mediaPanelPage" data-open-panel="config">高级配置 <small>配置 / 事件 / 日志</small></a>
       </div>
-      <div class="bar">
-        <a class="media-panel-link" id="mediaPanelLink" href="#mediaPanelPage" hidden>打开媒体面板</a>
-        <button class="sm" id="addMediaAccountBtn" hidden>添加账号</button>
-        <button class="sm" id="refreshMediaBtn">刷新媒体状态</button>
-      </div>
-      <div class="hint">
-        服务在线时可在此卡片直接添加媒体账号：获取授权链接后在浏览器完成登录，账号自动入池。
-        点击上方按钮打开控制台内嵌的媒体面板页面，管理生图 / 生视频账号、模型与请求记录。
-        沿用当前控制台登录，无需输入面板密钥；密钥只在服务端容器间使用。
-      </div>
-      <details class="json-fold hint">
-        <summary>视频模型使用方法</summary>
-        <p>模型 <code>cn:minimax-video-h3</code>（约 2 分钟出片）与 <code>cn:kling-video-v3</code>（约 8 分钟）。提交不扣积分，出片完成那一刻才计一次费；成品 URL 约 12 小时有效，及时下载。</p>
-        <p>直连 API（异步两步，Bearer Key 同面板密钥）：<code>POST http://127.0.0.1:7863/v1/videos/generations</code> —— <code>prompt</code> 必填，<code>seconds</code> 4–15，<code>aspect_ratio</code> 可选 16:9 / 9:16 / 1:1，传 <code>image</code>（公网 URL）可图生视频；秒回 <code>task_id</code>。再 <code>GET /v1/videos/{task_id}</code> 轮询，<code>completed</code> 后取 <code>data[].url</code>。要同步等出片加 <code>wait:true</code>（<code>timeout_seconds</code> 上限 1800）。</p>
-        <p>在 Hermes 对话里更简单（MCP 已接入，重启 Hermes 生效）：直接说「用 minimax-video-h3 生成一段 4 秒视频：……」，走 <code>mcp_wb2api_generate_video</code>；赶时间可让它 <code>wait=false</code> 先提交、再用 <code>get_video_task</code> 轮询结果。</p>
-      </details>
+      <p class="hint">积分余额、任务数量与成功率待核对统计接口后接入；当前不展示虚构数值。</p>
     </section>
-
+    <section class="card wide" id="textTasksCard" hidden>
+      <div class="wb-page-head"><div><div class="wb-crumb">文本服务 / 任务中心</div><h2>请求任务记录</h2></div><button class="sm" id="textTasksReload">刷新记录</button></div>
+      <p class="hint">文本服务按请求处理，不提供媒体账号的成长任务；这里展示最近的请求结果，不会重发请求。</p>
+      <p class="hint" id="textTasksNote" role="status">加载中…</p>
+      <div class="table-wrap"><table><thead><tr><th>时间</th><th>模型</th><th>结果</th><th>耗时</th></tr></thead><tbody id="textTasksBody"></tbody></table></div>
+    </section>
     <section class="card wide" id="mediaPanelPage" hidden>
-      <h2>媒体面板</h2>
-      <div class="bar">
-        <button class="sm" id="mediaPanelBackBtn">← 返回媒体管理</button>
-        <span class="hint" style="margin:0">面板内嵌于控制台，沿用当前登录，无需面板密钥；其侧边栏已并入左侧总导航。</span>
+      <div class="wb-page-head"><div><div class="wb-crumb" id="mediaBreadcrumb">媒体服务</div><h2 id="mediaPageTitle">账号管理</h2></div><button class="sm" id="mediaPanelBackBtn">返回总览</button></div>
+      <nav id="mediaLocalTabs" class="wb-local-tabs" aria-label="媒体功能"></nav>
+      <p class="hint" id="mediaTasksError" role="status" hidden></p>
+      <!-- 评论1（媒体账号管理）：账号池改为本页原生渲染，不再用 iframe 套整个面板（系统套系统） -->
+      <div id="mediaNativeView" hidden>
+        <div class="bar" style="margin-top:0"><button class="primary sm" id="mediaNativeAddBtn" hidden>＋ 添加账号</button><button class="sm" id="mediaNativeRefreshBtn">刷新</button><button class="sm" id="mediaNativeFullBtn">在面板中完整管理 →</button><span class="hint" id="mediaNativeHint" style="margin:0"></span></div>
+        <div id="mediaNativeAccounts" hidden>
+          <div class="wb-kpis" id="mediaNativeKpis"></div>
+          <div class="table-wrap"><table id="mediaNativeAccTable">
+            <thead><tr><th>账号</th><th>站点</th><th>剩余积分</th><th>总额度</th><th>状态</th><th>最近到期</th><th>最近成功</th></tr></thead>
+            <tbody id="mediaNativeAccBody"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
+          </table></div>
+        </div>
       </div>
-      <iframe class="media-panel-frame" id="mediaPanelFrame" title="媒体面板"></iframe>
+      <iframe class="media-panel-frame" id="mediaPanelFrame" title="媒体业务页面"></iframe>
     </section>
 
     <section class="card" id="bridgeCard">
@@ -498,6 +645,12 @@
     </section>
     <section class="card wide setup-guide" id="setupGuideCard" hidden>
       <h2>服务端与客户端配置说明</h2>
+<details class="json-fold hint">
+        <summary>视频模型使用方法</summary>
+        <p>模型 <code>cn:minimax-video-h3</code>（约 2 分钟出片）与 <code>cn:kling-video-v3</code>（约 8 分钟）。提交不扣积分，出片完成那一刻才计一次费；成品 URL 约 12 小时有效，及时下载。</p>
+        <p>直连 API（异步两步，Bearer Key 同面板密钥）：<code>POST http://127.0.0.1:7863/v1/videos/generations</code> —— <code>prompt</code> 必填，<code>seconds</code> 4–15，<code>aspect_ratio</code> 可选 16:9 / 9:16 / 1:1，传 <code>image</code>（公网 URL）可图生视频；秒回 <code>task_id</code>。再 <code>GET /v1/videos/{task_id}</code> 轮询，<code>completed</code> 后取 <code>data[].url</code>。要同步等出片加 <code>wait:true</code>（<code>timeout_seconds</code> 上限 1800）。</p>
+        <p>在 Hermes 对话里更简单（MCP 已接入，重启 Hermes 生效）：直接说「用 minimax-video-h3 生成一段 4 秒视频：……」，走 <code>mcp_wb2api_generate_video</code>；赶时间可让它 <code>wait=false</code> 先提交、再用 <code>get_video_task</code> 轮询结果。</p>
+      </details>
       <p>一台电脑运行 WorkBuddy 服务端，保存微信账号并执行签到。其他电脑在 Hermes 或兼容 OpenAI Chat Completions 的客户端里填写 API 地址和网关 API Key，即可使用服务端模型。</p>
 
       <h3>准备服务端</h3>
@@ -561,7 +714,7 @@ curl -i https://api.example.com/api/summary</code></pre>
 </div>
 
 <div class="modal-bg" id="modalBg">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+  <div class="wb-login-dialog" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
     <h3 id="loginTitle">添加微信账号</h3>
     <div id="loginArea">
       <div class="bar" style="margin-top:0"><button class="primary" id="startLoginBtn">生成登录二维码</button></div>
@@ -691,7 +844,28 @@ function renderExpiry(d) {
     // 逼近到期通常意味着账号离线或扫码失效，需要补扫码。
     (cr.count ? `；登录凭据 <span class="b-num">${cr.count}</span> 个账号 7 天内到期${cr.earliestAt ? `（最早 ${fmtTime(cr.earliestAt)}）` : ''}` : '');
 }
+// 评论：Excel 式表头排序——tableSort 记录每张表的排序列与方向（仅影响展示顺序，
+// 不改置顶/序号等消耗顺序配置）
+const tableSort = {};
+// 评论1：来源与状态拆列 + 按状态筛选。状态判定统一走这里：优先网关周期探测
+// （liveness），无探测数据时回退旧的 loaded/state，筛选与展示用同一套判定。
+function accountStatus(a) {
+  const lv = a.liveness;
+  if (lv && ['online', 'offline', 'unknown'].includes(lv.state)) return lv.state;
+  return a.loaded && a.state === 'active' ? 'online' : 'offline';
+}
 function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccounts) {
+  // 评论3：账号去重——同一微信账号可能有多个凭证文件（相同昵称），
+  // 表格只保留信息最完整的一份（已加载 / 额度已确认 / 余额更高 / 在线）。
+  if (id === 'acct') {
+    const seen = new Map();
+    for (const a of accounts) {
+      const key = a.nickname || a.label || a.file;
+      const prev = seen.get(key);
+      if (!prev || accountRank(a) > accountRank(prev)) seen.set(key, a);
+    }
+    accounts = [...seen.values()];
+  }
   $(`#${id}Count`).textContent = `共 ${accounts.length} 个`;
   // 剩余积分总池：该卡片内已确认额度的账号剩余之和（仅「微信账号池」卡片展示）。
   if (id === 'acct' && $(`#${id}Pool`)) {
@@ -701,13 +875,47 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
   const body = $(`#${id}Body`);
   if (!accounts.length) {
     const hint = id === 'checkinOnly' && canManageAccounts ? '可扫码添加，或从微信账号池移入。' : '';
-    body.innerHTML = `<tr><td colspan="${id === 'acct' ? 9 : 6}" class="empty">尚无已接入账号。${hint}</td></tr>`;
+    const filter = id === 'acct' ? ($('#acctStatusFilter')?.value || '') : '';
+    const emptyMsg = id === 'acct' && filter && filter !== 'online' && filter !== 'all'
+      ? '微信账号池只保留在线账号；离线账号请到「待重新扫码」查看。'
+      : id === 'acct' && !filter
+        ? '暂无在线账号；离线账号请到「待重新扫码」查看。'
+        : `尚无已接入账号。${hint}`;
+    body.innerHTML = `<tr><td colspan="${id === 'acct' ? 10 : 6}" class="empty">${emptyMsg}</td></tr>`;
     return;
   }
   if (id === 'acct') accounts = [...accounts].sort((a, b) =>
     ((a.pinRank || Infinity) - (b.pinRank || Infinity))
     || ((a.seq || Infinity) - (b.seq || Infinity))
     || String(a.file || '').localeCompare(String(b.file || '')));
+  // 评论：Excel 式表头排序——点击列标题在升序/降序间切换
+  const sortState = tableSort[id];
+  if (sortState) {
+    const rank = st => ({success: 3, missed: 2, failed: 1}[st] || 0);
+    const val = a => ({
+      seq: a.seq || Infinity,
+      account: a.nickname || a.file || '',
+      label: a.label || '',
+      source: `${a.edition || ''}·${a.state || (a.loaded ? '?' : '')}`,
+      status: accountStatus(a),
+      quota: a.quota && a.quota.known ? (a.quota.remaining ?? -Infinity) : -Infinity,
+      checkin: rank(a.checkin?.status),
+      auto: (a.autoCheckinEnabled ?? autoDefault) ? 1 : 0,
+      pin: a.pinRank >= 1 ? a.pinRank : Infinity,
+    }[sortState.key]);
+    const tie = (a, b) => String(a.file || '').localeCompare(String(b.file || ''));
+    accounts = [...accounts].sort((a, b) => {
+      const x = val(a), y = val(b);
+      const cmp = typeof x === 'number' && typeof y === 'number' ? x - y
+        : String(x).localeCompare(String(y), 'zh');
+      return (cmp || tie(a, b)) * sortState.dir;
+    });
+  }
+  document.querySelectorAll(`.sortTitle[data-table="${id}"]`).forEach(el => {
+    const active = sortState && sortState.key === el.dataset.key;
+    el.classList.toggle('asc', !!active && sortState.dir === 1);
+    el.classList.toggle('desc', !!active && sortState.dir === -1);
+  });
   const expandedCredits = new Set(Array.from(body.querySelectorAll('.credit-details[open]'), d => d.dataset.file));
   body.innerHTML = accounts.map((a, i) => {
     const q = a.quota;
@@ -725,15 +933,21 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
     </details>` : '<div class="credit-details">暂无批次明细</div>';
     // 评论3：「保护线暂扣」徽章——剩余积分跌破最低保留值后网关变频暂扣，积分补回到触发消耗值后自动恢复
     const blockedBadge = a.reserveBlocked
-      ? `<span class="badge bad" title="变频暂扣中：剩余积分跌破最低保留值后被暂停调度，积分补回到触发消耗值后自动恢复">保护线暂扣</span>` : '';
-    const quota = q && q.known
-      ? `<span class="quota">${fmtQuota(q.remaining)} / ${fmtQuota(q.total)}</span>${blockedBadge ? ` ${blockedBadge}` : ''}${details}`
+      ? `<span class="badge bad" title="变频暂扣中：剩余积分只有低于最低保留值才被暂停调度，补回到触发消耗值（恢复阈值）后自动恢复">保护线暂扣</span>` : '';
+    // 评论2：额度（积分）列只显示剩余积分，不再显示不准的「剩余 / 总额」。
+    // 批次明细（含总额/已用）仍保留在可展开的 details 里，供需要时核对。
+    // 评论1：剩余积分必须显示。quotaKnown 只表示额度是否经官方确认；
+    // 快照里 remaining 有数值时一律展示，只有真正缺失数值时才回落「—」。
+    const remarkLabel = a.customLabel ? esc(a.label) : '';
+    const quota = q && q.remaining != null && isFinite(Number(q.remaining))
+      ? `<span class="quota"${q.known ? '' : ' title="额度未确认（快照值）"'}>${fmtQuota(q.remaining)}</span>${blockedBadge ? ` ${blockedBadge}` : ''}${details}`
       : '<span class="empty" style="padding:0">—</span>';
-    const reserve = q && q.reserve != null ? q.reserve : 100;
-    const trigger = q && q.trigger != null ? q.trigger : reserve;
-    // 评论：保留积分改为变频方案（空调式滞回）——跌破最低保留值暂停调度，积分补回到触发消耗值恢复
+    // 默认与网关/控制器一致：保留 300、触发 1000；旧格式只有 reserve 时仍按 floor=trigger 无滞回。
+    const reserve = q && q.reserve != null ? q.reserve : 300;
+    const trigger = q && q.trigger != null ? q.trigger : (q && q.reserve != null ? reserve : 1000);
+    // 评论3：保留积分按「保留在左、触发在右」分栏（批量栏同样顺序），数据读取按 data-kind，不受顺序影响
     const reserveCell = a.checkinOnly ? '' : `<td data-label="保留积分">${q
-      ? `<div class="reserveCell"><label class="reserveField"><span>触发消耗值</span><input type="number" min="0" step="any" class="reserveInput" aria-label="${esc(a.label)}的触发消耗值" data-file="${esc(a.file)}" data-kind="trigger" data-prev="${trigger}" value="${trigger}" title="触发消耗值：积分补回到该值才重新承接调度（空调升回 28 度再启动）；默认与最低保留值相同"></label><label class="reserveField"><span>最低保留值</span><input type="number" min="0" step="any" class="reserveInput" aria-label="${esc(a.label)}的最低保留值" data-file="${esc(a.file)}" data-kind="floor" data-prev="${reserve}" value="${reserve}" title="最低保留值：剩余积分跌破该值即暂停调度（空调降到 21 度停机）；0 表示不保留，默认 100"></label></div>`
+      ? `<div class="reserveCell"><label class="reserveField"><span>最低保留值</span><input type="number" min="0" step="any" class="reserveInput" aria-label="${esc(a.label)}的最低保留值" data-file="${esc(a.file)}" data-kind="floor" data-prev="${reserve}" value="${reserve}" title="最低保留值：只有剩余积分低于该值才暂停调度（空调降到 21 度停机）；1000 是恢复阈值，不是暂停阈值；0 表示不保留，默认 300"></label><label class="reserveField"><span>触发消耗值</span><input type="number" min="0" step="any" class="reserveInput" aria-label="${esc(a.label)}的触发消耗值" data-file="${esc(a.file)}" data-kind="trigger" data-prev="${trigger}" value="${trigger}" title="触发消耗值（恢复阈值）：账号被暂扣后，剩余积分补回到该值才重新承接调度（空调升回 28 度再启动）；低于 1000 但高于最低保留值不会暂停，默认 1000，且不得低于最低保留值"></label></div>`
       : '—'}</td>`;
     const source = `${esc(a.edition || '未加载')} · ${esc(a.state || (a.loaded ? '?' : '未加载'))}`;
     const nickBadge = a.nickname && a.nickname !== a.label
@@ -747,7 +961,8 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
   // 无探测数据（非 CN 账号 / 网关刚启动未探测 / 快照过期）回退旧的 state==='active' 展示
   const lv = a.liveness;
   const legacyOnline = !!a.loaded && a.state === 'active';
-  const online = lv ? lv.state === 'online' : legacyOnline;
+  const st = accountStatus(a);
+  const statusLabel = {online: '在线', offline: '离线', unknown: '未知'}[st];
   const lvCls = lv
     ? (lv.state === 'online' ? 'srcOnline' : lv.state === 'offline' ? 'srcDead' : 'srcUnknown')
     : (legacyOnline ? 'srcOnline' : 'srcOffline');
@@ -781,8 +996,8 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
     if (c.lastAt) notes.push(`${c.status === 'success' ? '签到' : '尝试'} ${fmtTimeShort(c.lastAt)}`);
     const noteLine = notes.length ? `<div class="file">${notes.join(' · ')}</div>` : '';
     const name = canManageAccounts
-      ? `<button type="button" class="account-name renameBtn" data-file="${file}" title="点击修改名称">${label}</button>`
-      : `<span>${label}</span>`;
+      ? `<button type="button" class="${id === 'acct' ? 'sortTitle renameBtn' : 'account-name renameBtn'}" data-file="${file}" title="${remarkLabel ? `备注：${remarkLabel}` : '设置备注'}" aria-label="${remarkLabel ? `备注：${remarkLabel}` : '设置备注'}">${remarkLabel}</button>`
+      : id === 'acct' ? remarkLabel : `<span>${label}</span>`;
     const pinCell = a.checkinOnly ? '' : `<td data-label="置顶">
       <button type="button" class="pinBtn" data-file="${file}" aria-label="${label}的置顶" aria-pressed="${pinned}"
         title="${pinned ? '取消置顶，恢复常规消耗顺序' : '置顶后优先消耗该账号积分'}" ${canManageAccounts ? '' : 'disabled'}>
@@ -792,12 +1007,18 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
         </svg>
       </button>
     </td>`;
+    // 代签到表保留合并列；账号池只展示状态，不展示来源。
+    const sourceCells = id === 'acct'
+      ? `<td data-label="状态">${srcDot}<span class="statusText ${lvCls}">${statusLabel}</span>${credNote}${rescan}</td>`
+      : `<td>${srcDot}${source}<span class="file"> · ${a.loaded ? '已加载' : '待热加载'}</span>${credNote}${rescan}</td>`;
     const seqCell = id === 'acct' ? `<td class="seqCell" data-label="序号" draggable="${canManageAccounts}" data-file="${file}" title="${canManageAccounts ? '拖动调整消耗顺序' : ''}">${i + 1}</td>` : '';
     return `<tr${id === 'acct' ? ` data-pinned="${pinned ? 1 : 0}"` : ''}>
       ${seqCell}
-      <td class="acctNameCell" title="文件 ${file}">${name}${nickBadge ? ` ${nickBadge}` : ''}<span class="file"> ${file}</span></td>
-      <td>${srcDot}${source}<span class="file"> · ${a.loaded ? '已加载' : '待热加载'}</span>${credNote}${rescan}</td>
-      <td data-label="额度（积分）">${quota}</td>
+      ${id === 'acct'
+        ? `<td data-label="账号" title="文件 ${file}">${esc(a.nickname || a.file)}</td><td class="acctNameCell" data-label="备注">${name}</td>`
+        : `<td class="acctNameCell" title="文件 ${file}">${name}${nickBadge ? ` ${nickBadge}` : ''}<span class="file"> ${file}</span></td>`}
+      ${sourceCells}
+      <td data-label="剩余积分">${quota}</td>
       ${reserveCell}
       <td data-label="今日签到">${chk}${noteLine}</td>
       <td data-label="自动签到">
@@ -864,6 +1085,58 @@ function renderAccounts(accounts, id, autoDefault, canChangeAuto, canManageAccou
   });
 })();
 
+// 评论2：待重新扫码——按钮复用 render() 中统一的 .rescanBtn 绑定通道
+// 评论3：同一微信账号多份凭据时，保留信息最完整的一份作为去重后的代表
+function accountRank(a) {
+  const q = a.quota;
+  return (a.loaded ? 4 : 0)
+    + (q && q.known ? 2 : 0)
+    + (q && q.remaining != null && isFinite(Number(q.remaining)) ? Math.min(Number(q.remaining), 1e6) / 1e6 : 0)
+    + (accountStatus(a) === 'online' ? 1 : 0);
+}
+function needsRescan(a) {
+  // 与「微信账号池只保留在线账号」严格互补：所有非在线账号
+  // （离线、状态未知、legacy 失效）都归到这里，避免出现
+  // 「既不在账号池、也不在待重新扫码」的账号。
+  return accountStatus(a) !== 'online';
+}
+function renderRescan(accounts) {
+  // 优化：与账号池同样按昵称去重，离线在前、未知在后，同状态按昵称排序，
+  // 保证刷新页面时行序稳定；非在线账号全部收录，与账号池严格互补。
+  const seen = new Map();
+  for (const a of accounts.filter(needsRescan)) {
+    const key = a.nickname || a.label || a.file;
+    const prev = seen.get(key);
+    if (!prev || accountRank(a) > accountRank(prev)) seen.set(key, a);
+  }
+  const need = [...seen.values()].sort((x, y) => {
+    const sx = accountStatus(x) === 'offline' ? 0 : 1;
+    const sy = accountStatus(y) === 'offline' ? 0 : 1;
+    return sx - sy || String(x.label || '').localeCompare(String(y.label || ''), 'zh-CN');
+  });
+  $('#rescanCount').textContent = `共 ${need.length} 个`;
+  const body = $('#rescanBody');
+  if (!need.length) {
+    body.innerHTML = '<tr><td colspan="4" class="empty">当前没有需要重新扫码的账号。</td></tr>';
+    return;
+  }
+  body.innerHTML = need.map(a => {
+    const file = esc(a.file), label = esc(a.label), nickname = esc(a.nickname || '');
+    const st = accountStatus(a);
+    const stateCls = st === 'offline' ? 'srcOffline' : 'srcUnknown';
+    const stateLabel = st === 'offline' ? '离线' : '状态未知';
+    const reason = st === 'offline'
+      ? (a.loaded ? '扫码登录已失效，需重新扫码' : '凭据未加载，需重新扫码')
+      : '状态未知，建议重新扫码';
+    return `<tr>
+      <td class="account-nick">${nickname || '<span class="muted">—</span>'}</td>
+      <td title="文件 ${file}">${label}<span class="file"> ${file}</span></td>
+      <td><span class="statusText ${stateCls}">${stateLabel}</span> · ${reason}</td>
+      <td><button type="button" class="sm rescanBtn" data-file="${file}" data-checkin-only="${!!a.checkinOnly}" title="用目标微信重新扫码，写回 ${file} 后恢复在线">在此账号上继续扫码</button></td>
+    </tr>`;
+  }).join('');
+}
+
 function render(d) {
   if (document.activeElement?.matches('.reserveInput, .renameEditor *')
       || $('.renameEditor[aria-busy="true"]')) return; // 编辑或保存期间不替换控件
@@ -874,12 +1147,15 @@ function render(d) {
   const mediaAllowed = !!permissions?.media;
   if (navState.mediaAllowed !== mediaAllowed) {
     navState.mediaAllowed = mediaAllowed;   // Vue 响应式显隐媒体两项导航
-    if (!mediaAllowed && mediaNav.classList.contains('active')) activateTab(navLinks[0]);
+    if (!mediaAllowed && (navState.active === 'mediaCard' || navState.active.startsWith('panel:') || navState.active.startsWith('analysis:'))) activateTab(navLinks[0]);
   }
-  if (firstRender && mediaAllowed && [mediaNav.hash, '#mediaPanelPage'].includes(location.hash)) {
-    activateTab(navLinks.find(link => link.hash === location.hash));
-  }
+  if (firstRender && mediaAllowed && initialMediaHash) Vue.nextTick(() => navigateHash(initialMediaHash));
   $('#permissionsLink').hidden = !permissions?.admin;
+  $('#systemPermissions').hidden = !permissions?.admin;
+  $('#workbenchMediaLink').hidden = !mediaAllowed;
+  $('#workbenchGateway').textContent = $('#systemGateway').textContent = d.gatewayAlive ? '运行中' : '不可用';
+  $('#workbenchAccounts').textContent = d.accounts.length;
+  if (firstRender && mediaAllowed) loadMediaStatus();
   $('#logoutLink').hidden = !permissions;
   $('#usageRefreshBtn').hidden = !permissions?.usage_refresh;
   $('#firstAccountHint').hidden = !permissions?.accounts || d.accounts.some(a => !a.checkinOnly);
@@ -893,9 +1169,12 @@ function render(d) {
   $('#verPill').textContent = d.version;
   const canChangeAuto = permissions?.checkin_settings !== false;
   const canManageAccounts = permissions?.accounts !== false;
-  renderAccounts(d.accounts.filter(a => !a.checkinOnly), 'acct', d.autoCheckinEnabled, canChangeAuto, canManageAccounts);
+  const statusFilter = $('#acctStatusFilter')?.value || '';
+  // 评论（本次）：微信账号池只保留在线账号；非在线账号统一由「待重新扫码」承接。
+  renderAccounts(d.accounts.filter(a => !a.checkinOnly && accountStatus(a) === 'online' && (!statusFilter || accountStatus(a) === statusFilter)), 'acct', d.autoCheckinEnabled, canChangeAuto, canManageAccounts);
   renderAccounts(d.accounts.filter(a => a.checkinOnly), 'checkinOnly', d.autoCheckinEnabled, canChangeAuto, canManageAccounts);
   renderExpiry(d);
+  renderRescan(d.accounts);
 
   const h = d.hermes;
   $('#hEndpoint').textContent = h.endpoint;
@@ -928,7 +1207,7 @@ function render(d) {
   document.querySelectorAll('.renameBtn').forEach(b => b.onclick = () => {
     const original = b.textContent;
     const box = document.createElement('div');
-    box.className = 'file renameEditor';
+    box.className = 'renameEditor';
     const input = document.createElement('input');
     input.className = 'renameInput';
     input.maxLength = 32;
@@ -1048,6 +1327,20 @@ function render(d) {
       button.disabled = false;
     }
   };
+  // 评论：Excel 式表头排序——点击列标题在升序/降序间切换。用缓存的最后一次
+  // summary 整体重绘：render(summary) 不发请求、会同时刷新两张表的排序指示，
+  // 并重绑行内按钮（行内按钮绑定也在 render 里，直接 renderAccounts 会漏绑）。
+  document.querySelectorAll('.sortTitle').forEach(el => {
+    el.onclick = () => {
+      const tid = el.dataset.table, key = el.dataset.key;
+      const cur = tableSort[tid];
+      tableSort[tid] = cur && cur.key === key ? {key, dir: -cur.dir} : {key, dir: 1};
+      if (summary) render(summary);
+    };
+  });
+  // 评论1：切换状态筛选后复用缓存 summary 重绘（不发请求），保留排序状态
+  const statusSel = $('#acctStatusFilter');
+  if (statusSel) statusSel.onchange = () => { if (summary) render(summary); };
   document.querySelectorAll('.rescanBtn').forEach(b => b.onclick = async () => {
     if (!(await uiConfirm(`在账号 ${b.dataset.file} 上继续扫码？将打开登录二维码，扫码后凭据写回原文件。`))) return;
     openLogin(b.dataset.checkinOnly === 'true', b, b.dataset.file);
@@ -1465,6 +1758,10 @@ async function loadMediaStatus() {
     const r = await fetch('/api/media/status');
     const doc = await r.json();
     $('#mediaPanelLink').hidden = !doc.reachable;
+    $('#workbenchMedia').textContent = $('#systemMedia').textContent = doc.reachable ? '服务在线' : '不可达';
+    $('#mediaTotal').textContent = doc.reachable ? doc.total : '—';
+    $('#mediaHealthy').textContent = doc.reachable ? doc.healthy : '—';
+    $('#mediaUnready').textContent = doc.reachable ? Math.max(0,doc.total-doc.healthy) : '—';
     $('#addMediaAccountBtn').hidden = !doc.reachable;
     if (!doc.reachable) { mediaStatus.textContent = '媒体服务不可达'; $('#mediaAccounts').textContent = '--'; return; }
     mediaStatus.textContent = '服务在线';
@@ -1474,6 +1771,7 @@ async function loadMediaStatus() {
   } catch {
     mediaStatus.textContent = '媒体服务不可达';
     $('#mediaAccounts').textContent = '--';
+    for (const id of ['mediaTotal','mediaHealthy','mediaUnready','workbenchMedia','systemMedia']) $('#'+id).textContent = '—';
   }
 }
 $('#refreshMediaBtn').onclick = () => loadMediaStatus();
@@ -1555,6 +1853,15 @@ async function pollMediaAddLogin() {
   }
 }
 $('#addMediaAccountBtn').onclick = openMediaAdd;
+// 评论1（媒体账号管理）：原生账号池按钮绑定到本页；复杂操作仍可跳回面板 iframe。
+$('#mediaNativeAddBtn').onclick = openMediaAdd;
+$('#mediaNativeRefreshBtn').onclick = loadNativeAccounts;
+$('#mediaNativeFullBtn').onclick = () => {
+  $('#mediaNativeView').hidden = true;
+  const f = $('#mediaPanelFrame'); f.hidden = false;
+  panelView = 'accounts'; panelLoaded = false;
+  f.src = '/panel/?wbv=' + Date.now() + '#accounts';
+};
 $('#mediaAddCloseBtn').onclick = closeMediaAdd;
 $('#mediaLoginStartBtn').onclick = startMediaAddLogin;
 $('#mediaCopyUrlBtn').onclick = () => copy($('#mediaAddUrl').textContent, '授权链接已复制');
@@ -1564,130 +1871,276 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#mediaAddBg').style.display === 'flex') closeMediaAdd();
 });
 
-function setSidebarHidden(hidden, persist = true) {
-  $('#sidenav').hidden = hidden;
-  $('#navToggle').textContent = hidden ? '显示导航' : '隐藏导航';
-  $('#navToggle').setAttribute('aria-expanded', String(!hidden));
-  $('#navToggle').setAttribute('aria-label', hidden ? '显示模块导航' : '隐藏模块导航');
-  if (persist) {
-    try { localStorage.setItem('wbccSidebarHidden', hidden ? '1' : '0'); } catch {}
-  }
-  syncAcctTitleHeight();
+function readNavPref(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } }
+function saveNavPref(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} }
+function setSidebarCompact(compact) {
+  navState.compact = compact;
+  $('#sidenav').dataset.compact = String(compact);
+  $('#navToggle').textContent = compact ? '展开导航' : '收起导航';
+  $('#navToggle').setAttribute('aria-expanded', String(!compact));
+  $('#navToggle').setAttribute('aria-label', compact ? '展开模块导航' : '收起模块导航');
+  saveNavPref('wbccNavCompact', compact);
+  requestAnimationFrame(syncAcctTitleHeight);
 }
-$('#navToggle').onclick = () => setSidebarHidden(!$('#sidenav').hidden);
-try { setSidebarHidden(localStorage.getItem('wbccSidebarHidden') === '1', false); } catch {}
+function setNavWidth(width) {
+  const bounded = Math.max(184, Math.min(340, Number(width) || 244));
+  $('.wrap.layout').style.setProperty('--nav-width', bounded + 'px');
+  saveNavPref('wbccNavWidth', bounded);
+  requestAnimationFrame(syncAcctTitleHeight);
+}
 
 // ---- 导航：Vue 驱动的页面骨架 -------------------------------------------
 // 模块注册表：增删/排序模块只改这里；media:true 的项随媒体权限响应式显隐。
 // 模型提供商模块暂时隐藏（用户评审意见：暂不做项目拓展），恢复时取消注释
 // 下一行并去掉 providersCard 的 hidden。
-const NAV_TABS = [
-  { group: '账号与签到', items: [
-    { tab: 'acctCard', label: '微信账号池' },
-    { tab: 'checkinOnlyCard', label: '代签到' },
-  ]},
-  { group: '模型接入', items: [
-    // { tab: 'providersCard', label: '模型提供商' },
-    { tab: 'modelsCard', label: '模型目录' },
-    { tab: 'hermesCard', label: 'Hermes 对接' },
-    { tab: 'mediaCard', label: '媒体管理', media: true, id: 'mediaNav' },
-  ]},
-  // WorkBuddy2API：12 个子页共用 mediaPanelPage 一个 iframe；panel 是面板内部路由
-  // （/panel/#<panel>），nav 是总导航唯一高亮键（同 tab 多项时 Vue key/高亮均用它）。
-  // 顺序与面板原生侧边栏一致；面板自带侧边栏在内嵌时隐藏，见 openPanelView。
-  { group: 'WorkBuddy2API', items: [
-    { tab: 'mediaPanelPage', label: '账号池', media: true, nav: 'panel:accounts', panel: 'accounts' },
-    { tab: 'mediaPanelPage', label: '用量', media: true, nav: 'panel:usage', panel: 'usage' },
-    { tab: 'mediaPanelPage', label: '代理池', media: true, nav: 'panel:proxies', panel: 'proxies' },
-    { tab: 'mediaPanelPage', label: '积分构成', media: true, nav: 'panel:packages', panel: 'packages' },
-    { tab: 'mediaPanelPage', label: '余额趋势', media: true, nav: 'panel:balhist', panel: 'balhist' },
-    { tab: 'mediaPanelPage', label: '任务中心', media: true, nav: 'panel:taskscenter', panel: 'taskscenter' },
-    { tab: 'mediaPanelPage', label: '模型与档位', media: true, nav: 'panel:models', panel: 'models' },
-    { tab: 'mediaPanelPage', label: '模型规则', media: true, nav: 'panel:modelrules', panel: 'modelrules' },
-    { tab: 'mediaPanelPage', label: '模型限流映射', media: true, nav: 'panel:modellimits', panel: 'modellimits' },
-    { tab: 'mediaPanelPage', label: '配置', media: true, nav: 'panel:config', panel: 'config' },
-    { tab: 'mediaPanelPage', label: '请求事件日志', media: true, nav: 'panel:events', panel: 'events' },
-    { tab: 'mediaPanelPage', label: '运行日志', media: true, nav: 'panel:logs', panel: 'logs' },
-  ]},
-  { group: '用量与状态', items: [
-    { tab: 'bridgeCard', label: '用量桥 / CC Switch' },
-    { tab: 'usageCard', label: '用量复盘' },
-    { tab: 'setupGuideCard', label: '配置说明' },
-  ]},
+const MEDIA_GROUPS = [
+ {id:'accounts', label:'账号管理', views:[['accounts','账号池'],['proxies','代理池']]},
+ {id:'taskscenter', label:'任务中心', views:[['taskscenter','全部任务']]},
+ {id:'models', label:'模型管理', views:[['models','模型与档位'],['modelrules','模型规则'],['modellimits','限流映射']]},
+ {id:'usage', label:'积分与用量', views:[['usage','用量统计'],['packages','积分构成'],['balhist','余额趋势']]},
+ {id:'config', label:'高级配置', views:[['config','服务配置'],['events','请求事件日志'],['logs','运行日志']]},
 ];
-const navState = Vue.reactive({ active: 'acctCard', mediaAllowed: false });
+const NAV_TABS = [
+ {group:'工作台', icon:'▦', items:[{tab:'workbenchCard',label:'运行总览'}]},
+ // 评论2：文本服务下新增「待重新扫码」子级，集中展示离线/未加载账号
+ {group:'文本服务', icon:'◉', items:[{tab:'acctCard',label:'微信账号池'},{tab:'checkinOnlyCard',label:'代签到'},{tab:'rescanCard',label:'待重新扫码'},{tab:'textTasksCard',label:'任务中心'},{tab:'modelsCard',label:'模型目录'}]},
+ {group:'媒体服务', icon:'▷', items:[{tab:'mediaCard',label:'运行总览',media:true,id:'mediaNav'},...MEDIA_GROUPS.map(g=>({tab:'mediaPanelPage',label:g.label,media:true,nav:'panel:'+g.id,panel:g.id}))]},
+ {group:'接入管理',icon:'◇',items:[{tab:'hermesCard',label:'Hermes 对接'},{tab:'bridgeCard',label:'CC Switch'},{tab:'setupGuideCard',label:'接入说明'}]},
+ {group:'数据分析',icon:'▥',items:[{tab:'usageCard',label:'用量复盘'},{tab:'mediaPanelPage',label:'媒体用量',media:true,nav:'analysis:usage',panel:'usage'}]},
+ {group:'系统管理',icon:'⚙',items:[{tab:'systemCard',label:'服务状态'}]},
+];
+const initialGroups = Object.fromEntries(NAV_TABS.map(g=>[g.group, ['工作台','文本服务','媒体服务'].includes(g.group)]));
+const navState = Vue.reactive({ active: 'workbenchCard', mediaAllowed: false, compact: false, opened: {...initialGroups, ...readNavPref('wbccNavGroups', {})} });
 Vue.createApp({
-  data: () => ({ groups: NAV_TABS, ...Vue.toRefs(navState) }),
+  data: () => ({ groups: NAV_TABS.map(g => ({...g, title: g.group})), ...Vue.toRefs(navState) }),
   methods: {
+    toggleGroup(title) { if (navState.compact) { setSidebarCompact(false); navState.opened[title] = true; } else { navState.opened[title] = !navState.opened[title]; } saveNavPref('wbccNavGroups', navState.opened); },
     activate(ev) { const link = ev && ev.currentTarget; if (link) activateTab(link); },
   },
 }).mount('#sidenav');
+setSidebarCompact(readNavPref('wbccNavCompact', false) === true);
+setNavWidth(readNavPref('wbccNavWidth', 244));
+const themeBtn = $('#themeSelect');
+// 只保留深/浅两态；历史值 system 等一律视为深色。
+let darkMode = readNavPref('wbccTheme', 'dark') !== 'light';
+function applyTheme(){document.documentElement.dataset.wbTheme=darkMode?'dark':'light';themeBtn.textContent=darkMode?'深色':'浅色';themeBtn.setAttribute('aria-pressed',String(darkMode));saveNavPref('wbccTheme',darkMode?'dark':'light');}
+themeBtn.onclick=()=>{darkMode=!darkMode;applyTheme();};applyTheme();
+// 账号表格横向拖拽：窄屏下无需依赖细滚动条即可左右查看列。
+document.querySelectorAll('.table-wrap.drag-x').forEach(wrap => {
+  let startX = 0, startScroll = 0, dragging = false;
+  wrap.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || wrap.scrollWidth <= wrap.clientWidth) return;
+    if (e.target.closest('button, a, input, select, textarea, label, [role=button]')) return;
+    dragging = true; startX = e.clientX; startScroll = wrap.scrollLeft;
+    wrap.classList.add('is-dragging');
+    wrap.setPointerCapture(e.pointerId);
+  });
+  wrap.addEventListener('pointermove', e => {
+    if (dragging) wrap.scrollLeft = startScroll - (e.clientX - startX);
+  });
+  const end = () => { dragging = false; wrap.classList.remove('is-dragging'); };
+  wrap.addEventListener('pointerup', end);
+  wrap.addEventListener('pointercancel', end);
+  wrap.addEventListener('lostpointercapture', end);
+});
+$('#navToggle').onclick = () => setSidebarCompact(!navState.compact);
+const resizeHandle = $('#navResize');
+resizeHandle.addEventListener('pointerdown', e => { if (e.button !== 0) return; const start = e.clientX, width = $('#sidenav').getBoundingClientRect().width; resizeHandle.setPointerCapture(e.pointerId); const move = ev => setNavWidth(width + ev.clientX - start); const end = () => { resizeHandle.removeEventListener('pointermove', move); resizeHandle.removeEventListener('lostpointercapture', end); }; resizeHandle.addEventListener('pointermove', move); resizeHandle.addEventListener('lostpointercapture', end); });
+resizeHandle.addEventListener('keydown', e => { if (!['ArrowLeft','ArrowRight'].includes(e.key)) return; e.preventDefault(); setNavWidth($('#sidenav').getBoundingClientRect().width + (e.key === 'ArrowRight' ? 10 : -10)); });
+
 const navLinks = [...document.querySelectorAll('#sidenav a')];
 const navSections = navLinks.map(a => document.querySelector(a.getAttribute('href'))).filter(Boolean);
-function activateTab(link) {
-  const target = link && document.querySelector(link.getAttribute('href'));
-  if (!target || link.hidden) return;
-  // 面板子页共用一个 tab，高亮/aria-current 用 data-nav 唯一键而非 section id
-  navState.active = (link.dataset && link.dataset.nav) || target.id;
-  navSections.forEach(s => { s.hidden = s !== target; });
-  if (target.id === 'mediaCard') loadMediaStatus();
-  if (target.id === 'mediaPanelPage') openPanelView(link.dataset.panel || '');
-  history.replaceState(null, '', '#' + target.id);   // 每个标签页可直达/可分享
-  document.dispatchEvent(new CustomEvent('wb:tab', {detail: target.id}));
+const PANEL_VIEWS = new Set(MEDIA_GROUPS.flatMap(g=>g.views.map(v=>v[0])));
+const initialMediaHash = /^#(?:mediaCard|mediaPanelPage|media\/)/.test(location.hash) ? location.hash : '';
+let panelView = '', panelLoaded = false, panelSource = '';
+function mediaGroupFor(view){return MEDIA_GROUPS.find(g=>g.views.some(v=>v[0]===view));}
+function drawMediaTabs(view){
+ const g=mediaGroupFor(view); if(!g)return;
+ $('#mediaBreadcrumb').textContent='媒体服务 / '+g.label;
+ $('#mediaPageTitle').textContent=g.label;
+ const tabs=$('#mediaLocalTabs');tabs.replaceChildren();
+ for(const [id,label] of g.views){const b=document.createElement('button');b.type='button';b.textContent=label;b.setAttribute('aria-selected',String(id===view));b.onclick=()=>selectMedia(id);tabs.append(b);}
 }
-// —— WorkBuddy2API 面板整合：子页路由经同源 go() 直达，面板自带侧边栏
-// （.shell 左列 + 移动端抽屉）注入 CSS 隐藏，导航统一由左侧总导航承担。
-const PANEL_EMBED_CSS = '.shell{grid-template-columns:1fr !important}' +
-  'nav.nav{display:none !important}#btnNav{display:none !important}' +
-  '.nav-scrim{display:none !important}';
-const PANEL_VIEWS = new Set(NAV_TABS.flatMap(g => g.items.map(i => i.panel).filter(Boolean)));
-let panelView = '';
-function openPanelView(view) {
-  const f = $('#mediaPanelFrame');
-  if (!PANEL_VIEWS.has(view)) view = 'accounts';
-  if (!f.getAttribute('src')) { panelView = view; f.src = '/panel/' + (view ? '#' + view : ''); return; }
-  if (view === panelView) return;
-  const cw = f.contentWindow;
-  if (cw && typeof cw.go === 'function') { try { cw.go(view); return; } catch (e) {} }
-  // 面板仅在启动时读一次 hash，同文档改 hash 不重载；go 不可用（上游升级）时
-  // 带查询参数整页重载兜底。
-  panelView = view;
-  f.contentWindow.location.replace('/panel/?wbv=' + Date.now() + '#' + view);
+function selectMedia(view,source=''){
+ if(!navState.mediaAllowed||!PANEL_VIEWS.has(view))return;
+ const g=mediaGroupFor(view); if(!g)return;
+ panelSource=source || (navState.active==='analysis:usage'&&g.id==='usage'?'analysis':'');
+ navState.active=panelSource==='analysis'?'analysis:usage':'panel:'+g.id;
+ navState.opened[panelSource==='analysis'?'数据分析':'媒体服务']=true;
+ navSections.forEach(s=>s.hidden=s.id!=='mediaPanelPage');
+ drawMediaTabs(view);openPanelView(view);
+ if(view==='taskscenter')loadMediaTaskErrors();else $('#mediaTasksError').hidden=true;
+ history.replaceState(null,'','#media/'+view);
+ document.dispatchEvent(new CustomEvent('wb:tab',{detail:'mediaPanelPage'}));
 }
-function syncPanelNav(view) {
-  if (!PANEL_VIEWS.has(view)) return;
-  panelView = view;
-  const link = navLinks.find(a => a.dataset.panel === view && !a.hidden);
-  if (link) navState.active = link.dataset.nav;
+function activateTab(link){
+ const target=link&&document.querySelector(link.getAttribute('href'));
+ if(!target||link.hidden)return;
+ if(target.id==='mediaPanelPage'){selectMedia(link.dataset.panel||'accounts',link.dataset.nav==='analysis:usage'?'analysis':'media');return;}
+ navState.active=link.dataset.nav||target.id;
+ const group=NAV_TABS.find(g=>g.items.some(i=>(i.nav||i.tab)===navState.active));
+ if(group)navState.opened[group.group]=true;
+ navSections.forEach(s=>s.hidden=s!==target);
+ if(target.id==='textTasksCard')loadTextTasks();
+ if(['mediaCard','systemCard','workbenchCard'].includes(target.id)&&navState.mediaAllowed)loadMediaStatus();
+ history.replaceState(null,'','#'+target.id);
+ document.dispatchEvent(new CustomEvent('wb:tab',{detail:target.id}));
 }
-$('#mediaPanelFrame').addEventListener('load', () => {
-  const f = $('#mediaPanelFrame');
-  const doc = f.contentDocument, cw = f.contentWindow;
-  if (!doc || !doc.body || !cw || !doc.querySelector('nav.nav')) return;   // about:blank / 非面板文档
-  if (!doc.getElementById('wbccPanelEmbed')) {
-    const st = doc.createElement('style');
-    st.id = 'wbccPanelEmbed';
-    st.textContent = PANEL_EMBED_CSS;
-    (doc.head || doc.documentElement).appendChild(st);
+async function loadMediaTaskErrors(){
+ const note=$('#mediaTasksError');note.hidden=false;note.textContent='正在检查失败原因…';
+ try{
+   const d=await api('/panel/api/tasks/live');
+   if(panelView!=='taskscenter')return;
+   const failed=(d.accounts||[]).filter(a=>a.error);
+   if(!failed.length){note.hidden=true;return;}
+   const auth=failed.filter(a=>/session_dead.*(?:http 401)|http 401/i.test(a.error));
+   const names=failed.map(a=>a.nickname||a.name||'未命名账号').join('、');
+   note.textContent=auth.length===failed.length
+     ? `${names}：上游返回 HTTP 401，账号会话已失效或授权被拒绝。请到媒体服务 → 账号管理重新授权对应账号，再刷新任务；此页面不会自动重试或执行任务。`
+     : `${names}：上游任务查询失败。请在账号管理检查授权与服务状态，修复后刷新任务。`;
+ }catch(e){note.textContent='无法读取任务失败原因：'+e.message;}
+}
+async function loadTextTasks(){
+ const body=$('#textTasksBody'),note=$('#textTasksNote');note.textContent='正在读取记录…';body.replaceChildren();
+ try{
+   const d=await api('/api/text/tasks');
+   note.textContent=d.hint||'';
+   const items=Array.isArray(d.items)?d.items:[];
+   if(!items.length){body.innerHTML='<tr><td colspan="4" class="empty">暂无请求记录</td></tr>';return;}
+   for(const item of items){
+     const tr=body.insertRow(),code=Number(item.status);
+     const cells=[item.time?new Date(Number(item.time)*1000).toLocaleString('zh-CN'):'—',
+       String(item.model||'—'),code>=400?`失败 · HTTP ${code}`:code>=200&&code<400?'成功':'未确认',
+       Number.isFinite(Number(item.latencyMs))&&item.latencyMs!=null?`${item.latencyMs} ms`:'—'];
+     for(const value of cells)tr.insertCell().textContent=value;
+   }
+ }catch(e){note.textContent='读取失败：'+e.message;}
+}
+$('#textTasksReload').onclick=loadTextTasks;
+// 账号池原生渲染；其它子页保留面板功能，但嵌入时只显示内容，不再显示第二套页面壳。
+function mediaAccStatus(a) {
+  if (a.disabled) return badge('failed', '已停用');
+  if (a.cooling) return badge('pending', '冷却中');
+  if (Number(a.in_flight) > 0) return badge('running', '使用中');
+  return badge('success', '就绪');
+}
+function nativeExpiry(a) {
+  const v = a.credits_earliest_expiry;
+  if (!v || String(v).startsWith('0001-')) return '—';
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return '—';
+  const left = d.getTime() - Date.now();
+  const cls = left <= 0 ? 'bad' : (left <= 3 * 86400 * 1000 ? 'warn' : '');
+  const text = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', hour12:false,
+    year:'numeric', month:'2-digit', day:'2-digit'}).format(d);
+  const remain = a.credits_earliest_remaining != null ? ' · 剩 ' + fmtQuota(a.credits_earliest_remaining) : '';
+  return `<span class="badge ${cls}">${esc(text)}${remain}</span>`;
+}
+function nativeLastSuccess(v) {
+  if (!v || String(v).startsWith('0001-')) return '—';
+  return esc(fmtTimeShort(v));
+}
+async function loadNativeAccounts() {
+  const body = $('#mediaNativeAccBody'), kpis = $('#mediaNativeKpis');
+  body.innerHTML = '<tr><td colspan="7" class="empty">加载中…</td></tr>';
+  let d;
+  try { d = await api('/panel/api/overview'); }
+  catch (e) { body.innerHTML = `<tr><td colspan="7" class="empty">读取失败：${esc(e.message)}</td></tr>`; return; }
+  const list = Array.isArray(d.accounts) ? d.accounts : [];
+  const creditsSum = list.reduce((s, a) => s + (Number(a.credits) || 0), 0);
+  kpis.innerHTML =
+    `<div><small>账号总数</small><strong>${esc(d.total ?? list.length)}</strong></div>` +
+    `<div><small>就绪账号</small><strong>${esc(d.healthy ?? 0)}</strong></div>` +
+    `<div><small>剩余积分合计</small><strong>${fmtQuota(creditsSum)}</strong></div>` +
+    `<div><small>冷却 / 停用</small><strong>${esc(d.cooling ?? 0)} / ${esc(d.disabled ?? 0)}</strong></div>`;
+  if (!list.length) { body.innerHTML = '<tr><td colspan="7" class="empty">媒体账号池为空，点「添加账号」扫码接入。</td></tr>'; return; }
+  body.innerHTML = list.map(a => {
+    const site = (a.realm === 'global' ? '国际版' : '国内版') + (a.domain ? ' · ' + esc(a.domain) : '');
+    return `<tr>` +
+      `<td><div>${esc(a.nickname || a.uid)}</div><div class="acctSub">${esc(String(a.uid || '').slice(0, 8))}</div></td>` +
+      `<td>${site}</td>` +
+      `<td>${fmtQuota(a.credits)}</td>` +
+      `<td>${fmtQuota(a.credits_total)}</td>` +
+      `<td>${mediaAccStatus(a)}</td>` +
+      `<td>${nativeExpiry(a)}</td>` +
+      `<td>${nativeLastSuccess(a.last_success)}</td>` +
+    `</tr>`;
+  }).join('');
+}
+function showNativeAccounts() {
+  $('#mediaPanelFrame').hidden = true;
+  $('#mediaNativeView').hidden = false;
+  $('#mediaNativeAccounts').hidden = false;
+  $('#mediaNativeAddBtn').hidden = false;
+  panelView = 'accounts';
+  loadNativeAccounts();
+}
+const PANEL_EMBED_CSS=`html,body{height:auto !important;background:transparent !important}
+  .shell{grid-template-columns:1fr !important;min-height:0 !important}
+  nav.nav,.nav-scrim,.topbar{display:none !important}
+  .view{padding:0 !important}.box{box-shadow:none !important}`;
+let panelResizeObserver, panelThemeObserver;
+function stopPanelEmbed() {
+  panelResizeObserver?.disconnect(); panelResizeObserver = null;
+  panelThemeObserver?.disconnect(); panelThemeObserver = null;
+}
+function syncPanelTheme(doc) {
+  doc.documentElement.dataset.theme = document.documentElement.dataset.wbTheme === 'light' ? 'light' : 'dark';
+  const host = getComputedStyle(document.documentElement);
+  for (const [child, parent] of Object.entries({'--bg':'--panel','--surface':'--panel',
+    '--surface-2':'--panel-2','--ink':'--fg','--ink-2':'--muted','--line':'--border',
+    '--line-soft':'--border','--accent':'--accent'})) {
+    doc.documentElement.style.setProperty(child, host.getPropertyValue(parent));
   }
-  // 包装 go：面板内部任何路由切换（点击其隐藏导航等）都同步总导航高亮
-  if (typeof cw.go === 'function' && !cw.__wbccHooked) {
-    cw.__wbccHooked = true;
-    const orig = cw.go;
-    cw.go = function (v) { const r = orig.apply(this, arguments); if (v) syncPanelNav(String(v)); return r; };
-  }
-  syncPanelNav(panelView);   // 启动路由（setTimeout go）发生在 load 事件前，此处补同步
+}
+function openPanelView(view){
+ if(view === 'accounts'){ showNativeAccounts(); return; }
+ $('#mediaNativeView').hidden = true;
+ const f=$('#mediaPanelFrame');
+ f.hidden = false;
+ if(!f.getAttribute('src')){panelView=view;panelLoaded=false;f.src='/panel/#'+view;return;}
+ if(view===panelView&&panelLoaded)return;
+ const cw=f.contentWindow;
+ if(panelLoaded&&cw&&typeof cw.go==='function'){try{cw.go(view);panelView=view;return;}catch(e){}}
+ panelView=view;panelLoaded=false;f.src='/panel/?wbv='+Date.now()+'#'+view;
+}
+$('#mediaPanelFrame').addEventListener('load',()=>{
+ const f=$('#mediaPanelFrame'),doc=f.contentDocument,cw=f.contentWindow;
+ if(!doc||!doc.body||!cw||!doc.querySelector('nav.nav')||!doc.querySelector('.main'))return;
+ stopPanelEmbed();
+ if(!doc.getElementById('wbccPanelEmbed')){const st=doc.createElement('style');st.id='wbccPanelEmbed';st.textContent=PANEL_EMBED_CSS;doc.head.appendChild(st);}
+ syncPanelTheme(doc);
+ panelThemeObserver = new MutationObserver(() => syncPanelTheme(doc));
+ panelThemeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-wb-theme']});
+ const fit = () => { if (!f.hidden) f.style.height = Math.max(440, doc.querySelector('.main').scrollHeight) + 'px'; };
+ panelResizeObserver = new ResizeObserver(fit);
+ panelResizeObserver.observe(doc.querySelector('.main'));
+ fit();
+ panelLoaded=true;
+ if(typeof cw.go==='function'&&!cw.__wbccHooked){cw.__wbccHooked=true;const orig=cw.go;cw.go=function(v){
+   const r=orig.apply(this,arguments);
+   const view=String(v);
+   if(PANEL_VIEWS.has(view)&&!$('#mediaPanelPage').hidden){
+     if(view==='accounts'){showNativeAccounts();return r;}  // 评论1：账号池统一走本页原生渲染
+     panelView=view;drawMediaTabs(view);const g=mediaGroupFor(view);
+     navState.active=panelSource==='analysis'&&g.id==='usage'?'analysis:usage':'panel:'+g.id;
+     history.replaceState(null,'','#media/'+view);
+   }
+   return r;
+ };}
 });
-// 浏览器前进/后退跟随 hash 切换标签页；activateTab 内的 replaceState 不会触发本事件
-window.addEventListener('hashchange', () => {
-  activateTab(navLinks.find(link => link.hash === location.hash && !link.hidden));
-});
-// 卡片内跳转链接（如“账号与签到见下方”）改为切换标签页
-document.querySelectorAll('section a[href^="#"]').forEach(a => a.addEventListener('click', e => {
-  const link = navLinks.find(x => x.getAttribute('href') === a.getAttribute('href'));
-  if (link) { e.preventDefault(); activateTab(link); }
+function navigateHash(hash){
+ if(hash.startsWith('#media/')&&navState.mediaAllowed){selectMedia(hash.slice(7));return;}
+ if(hash==='#mediaPanelPage'&&navState.mediaAllowed){selectMedia('accounts');return;}
+ activateTab(navLinks.find(a=>a.hash===hash&&!a.hidden)||navLinks[0]);
+}
+window.addEventListener('hashchange',()=>navigateHash(location.hash));
+document.querySelectorAll('section a[href^="#"]').forEach(a=>a.addEventListener('click',e=>{
+ if(a.dataset.openPanel){e.preventDefault();selectMedia(a.dataset.openPanel,'media');return;}
+ const link=navLinks.find(x=>x.getAttribute('href')===a.getAttribute('href'));
+ if(link){e.preventDefault();activateTab(link);}
 }));
-if (navLinks.length) activateTab(navLinks.find(link => link.hash === location.hash && !link.hidden) || navLinks[0]);
+navigateHash(location.hash);
 
 load();
 setInterval(load, 15000);

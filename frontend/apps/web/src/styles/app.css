@@ -507,6 +507,11 @@ a:hover {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  /* 窄屏用卡片列表替代表格（theme.css 的等价规则未被入口导入，需在 app.css 保留）。 */
+  .acct-table {
+    display: none;
+  }
+
   .acct-cards {
     display: flex;
     flex-direction: column;

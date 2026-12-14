@@ -11,6 +11,8 @@ def dispatch_console_api(c: Controller, method: str, path: str, query: dict, dat
             return 200, c.media_status()
         if path == "/api/usage":
             return 200, c.usage_snapshot()
+        if path == "/api/text/tasks":
+            return 200, c.recent_gateway_requests()
         if path == "/api/session":
             sid = query.get("id", [""])[0]
             return 200, c.get_session(sid)

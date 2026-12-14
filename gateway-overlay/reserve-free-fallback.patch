@@ -1,0 +1,57 @@
+diff --git a/debug.go b/debug.go
+--- a/debug.go
++++ b/debug.go
+@@ -343,7 +343,7 @@ func modelAccountAllowed(model string, acc *Account, pool []*Account) (bool, string) {
+ 			}
+ 		}
+ 	}
+-	if reserveBlocked(acc) {
++	if reserveBlocked(acc) && !accountModelKnownFree(acc, model) {
+ 		return false, "剩余积分跌破最低保留值（变频暂扣）"
+ 	}
+ 	modelAccountFilterMu.RLock()
+diff --git a/main.go b/main.go
+--- a/main.go
++++ b/main.go
+@@ -3870,6 +3870,11 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+ 		})
+ 		writeOpenAIErrorWithRequest(w, r, http.StatusForbidden, "model_disabled", reason)
+ 		return
++	}
++	if fallback := reserveFreeFallback(modelName); fallback != "" {
++		w.Header().Set("X-Requested-Model", modelName)
++		log.Printf("[ReserveFreeFallback] requestId=%d 原模型=%s 免费模型=%s", reqID, modelName, fallback)
++		modelName, reqObj["model"] = fallback, fallback
+ 	}
+ 
+ 	// 腾讯上游强制要求 stream 必须为 true，非流式会被拦截 (code 11101)
+diff --git a/messages.go b/messages.go
+--- a/messages.go
++++ b/messages.go
+@@ -132,6 +132,11 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
+ 		})
+ 		writeAnthropicErrorWithRequest(w, r, http.StatusForbidden, "permission_error", "model_disabled", reason)
+ 		return
++	}
++	if fallback := reserveFreeFallback(modelName); fallback != "" {
++		w.Header().Set("X-Requested-Model", modelName)
++		log.Printf("[ReserveFreeFallback] requestId=%d 原模型=%s 免费模型=%s", reqID, modelName, fallback)
++		modelName = fallback
+ 	}
+ 
+ 	// Messages 会合并文本块。首位通配必须在原始块上处理，
+diff --git a/responses.go b/responses.go
+--- a/responses.go
++++ b/responses.go
+@@ -78,6 +78,11 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
+ 		})
+ 		writeOpenAIErrorWithRequest(w, r, http.StatusForbidden, "model_disabled", reason)
+ 		return
++	}
++	if fallback := reserveFreeFallback(modelName); fallback != "" {
++		w.Header().Set("X-Requested-Model", modelName)
++		log.Printf("[ReserveFreeFallback] requestId=%d 原模型=%s 免费模型=%s", reqID, modelName, fallback)
++		modelName = fallback
+ 	}
+ 
+ 	chatReq, toolMap, err := responsesToChatRequestDetailed(respReq, modelName)

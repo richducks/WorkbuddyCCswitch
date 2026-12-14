@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import closing
 from collections.abc import Callable
 from pathlib import Path
 
@@ -53,6 +55,21 @@ class UsageService:
             except (OSError, ValueError):
                 return {"available": False, "hint": "暂时无法读取用量数据。请联系管理员重新刷新。"}
         return {"available": False, "hint": "尚未生成用量数据。管理员可点击「刷新数据」，统计已记录的网关请求。"}
+
+    def recent_gateway_requests(self) -> dict:
+        """Read recorded text requests; this is history, not the media growth-task queue."""
+        ledger = Path(os.environ.get("WB_LEDGER_DB", self.web_data / "usage_ledger.db"))
+        if not ledger.is_file():
+            return {"available": False, "hint": "尚无文本请求账本，请先在用量复盘刷新数据。", "items": []}
+        try:
+            with closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                rows = db.execute("""SELECT created_ts, model, resolved_model, status_code, latency_ms
+                    FROM requests WHERE chain = 'gateway' ORDER BY created_ts DESC LIMIT 50""").fetchall()
+        except (OSError, sqlite3.Error):
+            return {"available": False, "hint": "文本请求账本暂时无法读取。", "items": []}
+        return {"available": True, "hint": "数据来自上次用量刷新；仅显示最近 50 条网关请求，不包含提示词。",
+                "items": [{"time": row[0], "model": row[2] or row[1], "status": row[3],
+                           "latencyMs": row[4]} for row in rows]}
 
     @staticmethod
     def _keeps_history(previous: dict, current: dict) -> bool:

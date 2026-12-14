@@ -15,7 +15,9 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hermes_usage
 import usage_charts
+import token_usage
 
 REPO = Path(__file__).resolve().parents[2]
 BJ = datetime.timezone(datetime.timedelta(hours=8))
@@ -25,6 +27,9 @@ INSERT = """INSERT OR IGNORE INTO requests (
     total_cost_usd, latency_ms, first_token_ms, status_code, error_message,
     session_id, chain, cost_credit, resolved_model
 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+EXTERNAL_INSERT = """INSERT OR REPLACE INTO external_token_usage (
+    source, day, hour, chain, model, requests, input, output, cache_read,
+    cache_write, total) VALUES (?,?,?,?,?,?,?,?,?,?,?)"""
 
 
 def init_ledger(db):
@@ -52,6 +57,40 @@ def init_ledger(db):
         SELECT strftime('%H', created_ts, {TZ}) AS hour, COUNT(*) AS requests,
             ROUND(SUM(total_cost_usd), 4) AS cost_usd, ROUND(SUM(cost_credit), 4) AS cost_credit
         FROM requests GROUP BY hour""")
+    # R5-01：Hermes ChatGPT/Codex 直连用量（外部来源），每次 ETL 全量重建。
+    db.execute("""CREATE TABLE IF NOT EXISTS external_token_usage (
+        source TEXT NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL,
+        chain TEXT NOT NULL, model TEXT NOT NULL, requests INTEGER NOT NULL,
+        input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER,
+        total INTEGER, PRIMARY KEY (source, day, hour, chain, model))""")
+
+
+def codex_cutoff(db):
+    """CC Switch 链已覆盖到哪一天：只导入严格更晚的外部行，避免同日期重复计量。"""
+    row = db.execute(
+        f"SELECT MAX(date(created_ts, {TZ})) FROM requests WHERE chain='codex'"
+    ).fetchone()
+    return row[0] if row and row[0] else None
+
+
+def import_external(db, directory=None, cutoff=None):
+    """用 Hermes profile 账本重建 external_token_usage（只读源库，DELETE + INSERT 幂等）。
+
+    目录缺失、库锁定、无 session_model_usage 表时安静返回 (0, 0)，不影响其它来源。
+    """
+    if cutoff is None:
+        cutoff = codex_cutoff(db)
+    try:
+        rows = hermes_usage.collect(
+            hermes_usage.usage_dir() if directory is None else directory, cutoff_day=cutoff)
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        rows = []
+    db.execute("DELETE FROM external_token_usage")
+    db.executemany(EXTERNAL_INSERT, [
+        (row["source"], row["day"], row["hour"], row["chain"], row["model"],
+         row["requests"], row["input"], row["output"], row["cache_read"],
+         row["cache_write"], row["total"]) for row in rows])
+    return len(rows), hermes_usage.total_tokens(rows)
 
 
 def import_codex(db, source):
@@ -85,7 +124,7 @@ def model_id(value):
     return value.strip() if isinstance(value, str) and value.strip() else "unknown"
 
 
-def gateway_rows(path):
+def gateway_rows(path, observations=None):
     """Parse gateway stats into (rows, error).
 
     A source with any invalid entry cannot be trusted to be complete, so the
@@ -128,6 +167,8 @@ def gateway_rows(path):
         key = f"gw:{account[:16]}:{at_ms}"
         seen[key] += 1
         request_id = key if seen[key] == 1 else f"{key}:{seen[key]}"
+        if observations is not None:
+            observations.append(token_usage.gateway_observation(request_id, at_ms // 1000, row))
         rows.append((request_id, at_ms // 1000, model_id(row.get("model")),
                      row.get("inputTokens") or 0, row.get("outputTokens") or 0, row.get("cachedTokens") or 0,
                      None, round(row.get("latencyMs") or 0), round(row.get("ttftMs") or 0),
@@ -135,7 +176,8 @@ def gateway_rows(path):
     return rows, None
 
 
-def report(db, codex_new, gateway_new, stats, snapshot, gateway_error=None):
+def report(db, codex_new, gateway_new, stats, snapshot, gateway_error=None,
+           external_rows=0, external_total=0):
     gateway_total, gateway_credit = db.execute(
         "SELECT COUNT(*), ROUND(SUM(cost_credit), 1) FROM requests WHERE chain='gateway'"
     ).fetchone()
@@ -159,6 +201,7 @@ def report(db, codex_new, gateway_new, stats, snapshot, gateway_error=None):
         "last_7d": dict(zip(("requests", "cost_usd", "cost_credit"), week)),
         "peak_hour": f"{peak[0]}点 ({peak[1]}次)" if peak else None,
         "gateway_source": str(stats), "gateway_error": gateway_error,
+        "hermes_codex_rows": external_rows, "hermes_codex_total": external_total,
         "snapshot_path": str(snapshot), "snapshot_error": None,
     }
 
@@ -175,19 +218,25 @@ def main():
             db.execute("BEGIN IMMEDIATE")  # Serialize migration, imports and snapshot construction.
             init_ledger(db)
             codex_new = import_codex(db, source)
+            token_usage.save(db, token_usage.codex_observations(source))
+            # 外部来源在 CC Switch 导入之后归集，cutoff 取当前 requests 里 codex 的最大日期。
+            external_rows, external_total = import_external(db)
             db.commit()  # The codex chain lands even when the gateway source is unusable.
             db.execute("BEGIN IMMEDIATE")
-            rows, gateway_error = gateway_rows(stats)
+            observations = []
+            rows, gateway_error = gateway_rows(stats, observations)
             gateway_new = 0
             if gateway_error is None:
                 gateway_new = db.executemany(INSERT, rows).rowcount if rows else 0
                 for (bad,) in db.execute("SELECT DISTINCT model FROM requests WHERE chain='gateway' AND model LIKE '{%'"):
                     db.execute("UPDATE requests SET model=? WHERE chain='gateway' AND model=?", (model_id(bad), bad))
+                token_usage.save(db, observations)
                 db.commit()
             else:
                 # A batch with an invalid entry is rejected wholesale; no snapshot is published.
                 db.rollback()
-            summary = report(db, codex_new, gateway_new, stats, snapshot, gateway_error)
+            summary = report(db, codex_new, gateway_new, stats, snapshot, gateway_error,
+                             external_rows, external_total)
             payload = usage_charts.build_payload(usage_charts.load(db))
         except BaseException:
             db.rollback()

@@ -4,7 +4,7 @@
 v2 双链口径 (两条转发链, 成本单位不同, 不混算):
 - codex 链 (WorkBuddy CLI → CC Switch 代理): 成本 = total_cost_usd (美元)
 - gateway 链 (各客户端 → 本地网关 8317 /v1): 成本 = cost_credit (credits 点数)
-请求次数 / token / 缓存命中率 / 时段模式 = 两链合并; 成本一律按链分带展示。
+请求次数 / token / 旧口径缓存指标 / 时段模式 = 两链合并; 成本一律按链分带展示。
 
 设计原则:
 - 只读账本 (mode=ro), 指标口径全部在本脚本内, 不改视图、不回写底账。
@@ -16,7 +16,7 @@ v3 (2026-12-01, 依第一阶段审查报告改造):
 - 热力图按星期出现次数归一(日均), 消除各星期天数差 (基准率/分母思维, 02-gut)。
 - KPI 卡披露周环比(近7天 vs 前7天); 每日图白框标注全程最高 3 天 (GOAL 原则6/7)。
 - 新增失败率/延迟诊断小节 (复用已采集的 status_code/error_message/latency_ms/first_token_ms)。
-- 缓存命中率分链披露; CSS 变量带 fallback, 脱离 Hermes 主题独立打开也可读。
+- 旧口径缓存指标分链披露; CSS 变量带 fallback, 脱离 Hermes 主题独立打开也可读。
 - payload 对控制台 usage.js 只增不改字段, 保持兼容。
 
 用法: python3 usage_charts.py [--db PATH] [--out PATH] [--json PATH]  (stdout 输出一行 JSON 摘要)
@@ -71,7 +71,7 @@ def load(db):
                COALESCE(SUM(total_cost_usd), 0) AS usd,
                COALESCE(SUM(cost_credit), 0) AS credit
         FROM requests GROUP BY day, chain, COALESCE(NULLIF(resolved_model, ''), model) ORDER BY day""")
-    # 按天 token (缓存命中率, 两链合并)
+    # 按天 token (旧口径缓存指标, 两链合并)
     dt = q(db, f"""
         SELECT date(created_ts, {tz}) AS day,
                COALESCE(SUM(input_tokens), 0) AS in_tok, COALESCE(SUM(cache_read_tokens), 0) AS cache_tok
@@ -105,7 +105,7 @@ def load(db):
             FROM requests GROUP BY day, chain"""):
         diag.setdefault(d, {})[chain] = {"err": int(err or 0), "lat": lat, "ttft": ttft}
 
-    # 分链缓存命中率: 两链提示词结构不同, 合并值单独看会掩盖结构差异
+    # 分链旧口径缓存指标: 两链提示词结构不同, 合并值单独看会掩盖结构差异
     chain_cache = {}
     for chain, ct, it in q(db, """
             SELECT chain, COALESCE(SUM(cache_read_tokens), 0),
@@ -123,7 +123,9 @@ def load(db):
         day_hour.setdefault(d, {"codex": [], "gateway": []})[chain].append(
             (int(hh), req, usd, credit_))
 
+    import token_usage
     return {
+        "token_usage": token_usage.load(db),
         "kpi": {"requests": n_req, "codex_requests": codex_req or 0,
                 "gateway_requests": gw_req or 0, "cost": cost, "credit": credit,
                 "in_tok": in_tok, "out_tok": out_tok, "cache_tok": cache_tok,
@@ -144,6 +146,7 @@ def build_payload(raw):
     days[i]: cost=WorkBuddy链美元, credit=网关链点数, parts/credit_parts 各自按本单位排序。
     wh rows: [请求数24, 美元24, 点数24] — 热度用请求数 (两链成本单位不同, 不能混着上色)。
     """
+    import token_usage
     kpi = dict(raw["kpi"])
     max_dt = datetime.datetime.fromtimestamp(kpi["max_ts"], BJ) if kpi["max_ts"] is not None else None
     last_day = max_dt.date() if max_dt else None
@@ -260,7 +263,12 @@ def build_payload(raw):
                     "cache_rate": round(100.0 * ct / (ct + it), 1) if (ct + it) else None,
                     "cost_per_req": round(cost / req, 4) if req else None}
         kpi["wow"] = {"last7": window_stats(0), "prev7": window_stats(7)}
-    return {"kpi": kpi, "days": days, "hourly": hourly, "wh": wh,
+    tu = raw.get("token_usage")
+    if isinstance(tu, dict):
+        # 颜色由后端全量 rows + kpi.models 顺序唯一决定；只增补字段，不删 kpi/summary。
+        tu = dict(tu)
+        tu.update(token_usage.build_color_registry(tu.get("rows") or [], kpi.get("models")))
+    return {"token_usage": tu, "kpi": kpi, "days": days, "hourly": hourly, "wh": wh,
             "day_detail": day_detail,
             "generated": datetime.datetime.now(BJ).strftime("%Y-%m-%d %H:%M")}
 
@@ -298,12 +306,10 @@ HTML = r"""<!DOCTYPE html>
 </style>
 </head>
 <body>
-<div class="kpis" id="kpis"></div>
-<div class="card"><h3>每日成本与请求量</h3><div class="sub">上带 = WorkBuddy 链成本($) 柱 + 虚线7日均线 + 橙线请求次数 · 下带 = 网关链用量(点数) 柱 · 白框 = 全程最高 3 天 · 虚竖线 = 网关链接入日(此前无数据, 非零用量) · 点击日期柱穿透该日</div><div id="chDaily"></div><div id="chDailyG"></div></div>
-<div class="card"><h3>每日成本按模型构成</h3><div class="sub" id="modelSub"></div><div class="legend" id="modelLegend"></div><div id="chModel"></div><div id="chModelG"></div><div id="pieWrap" style="display:none"><div class="sub" id="pieSub"></div><div class="pies"><div class="piebox" id="chPieCodex"></div><div class="piebox" id="chPieGw"></div></div></div></div>
-<div class="card"><h3 id="hourTitle">时段分布(全程汇总)</h3><div class="sub" id="hourSub">上带 = WorkBuddy 链成本($) + 橙线请求次数 · 下带 = 网关链用量(点数) · 点击上方日期柱穿透到该日</div><div id="chHour"></div><div id="chHourG"></div></div>
-<div class="card"><h3>星期 × 时段热力图</h3><div class="sub" id="heatSub">每格 = 星期几 × 小时(北京时间), 如「周三 14:00–14:59」的请求次数(两链合计) · 颜色越深次数越多, 空格 = 0 次, 白框 = 最忙时段 · 悬停看该格次数占比与两种成本, 右侧为当天合计</div><div id="chHeat"></div></div>
-<div class="card"><h3>缓存命中率(按天)</h3><div class="sub" id="cacheSub">缓存读 tokens ÷ (缓存读 + 未缓存输入), 两链合并 — 越高越省, 掉下去通常是长间隔后冷启动</div><div id="chCache"></div></div>
+<div class="card"><h3 id="hourTitle">每小时请求次数（按模型堆叠）</h3><div class="sub" id="hourSub">每根柱 = 1 小时的请求次数（两链合计），按模型堆叠上色；配色与 Token 面板共用（来源链, 模型）注册表 · 单击柱设置小时穿透，再次单击取消 · 已选小时整列高亮 · 由 Token 面板统一绘制，与本页 Token 图联动</div><div id="chHour"></div><div class="tk-hour-legend" id="hourLegend"></div></div>
+<div class="card"><h3 id="hourGTitle">每小时已验证 Token（按模型堆叠）</h3><div class="sub" id="hourGSub">每根柱 = 1 小时的已验证 Token，按模型堆叠上色；未验证请求不补 0、不计入柱高 · 单击柱设置小时穿透，再次单击取消 · 与饼图、每日堆叠、热力图联动</div><div id="chHourG"></div><div class="tk-hour-legend" id="hourGLegend"></div></div>
+<div class="card"><h3 id="heatTitle">星期 × 小时 日均 Token 热力图</h3><div class="sub" id="heatSub">每格 = 星期几 × 小时的日均已验证 Token（该星期合计 ÷ 统计期间该星期出现次数）· 颜色越深日均 Token 越多 · 右侧 = 该星期日均 Token · 悬停看总 Token / 日均 / 请求数 / top 模型 · 单击格设置小时穿透（选中小时列高亮、选中日所在行高亮）</div><div id="chHeat"></div></div>
+<div class="card"><h3>旧口径缓存指标（仅供历史参考）</h3><div class="sub" id="cacheSub">旧版计算（输入是否已含缓存未归一化）, 两链合并 — 越高越省, 掉下去通常是长间隔后冷启动</div><div id="chCache"></div></div>
 <div class="card"><h3>请求失败率(按天)</h3><div class="sub">HTTP 状态 ≥400 或带错误记录(含 incomplete) ÷ 当天请求数(两链合计) · 悬停看分链失败数</div><div id="chErr"></div></div>
 <div class="card"><h3>平均响应延迟(按天)</h3><div class="sub">两链各自的平均响应秒数 · 悬停看平均首 token 时间(TTFT) · 仅统计有延迟记录的请求, 无数据日断线不按零值连接</div><div id="chLat"></div></div>
 <div class="meta" id="meta"></div>
@@ -511,103 +517,15 @@ function drawStackBand(sel, partsKey, valKey, fmt, legendBox, chainName) {
   }
 }
 
-// KPI
-function renderKpis() {
-  const k = D.kpi, box = $("#kpis");
-  const w7 = k.wow || {}, L = w7.last7 || {}, P = w7.prev7 || {};
-  // 周环比: 近7天 vs 前7天; pp = 百分点(率类指标用, 不做相对除法); note 追加口径说明
-  const delta = (cur, prev, fmt, pp, note) => {
-    if (cur == null || prev == null) return "";
-    if (pp) {
-      const diff = Math.round((cur - prev) * 10) / 10;
-      return `<div class="d">近7天 ${fmt(cur)} vs 前7天 ${fmt(prev)} <b>${diff > 0 ? "+" : ""}${diff}pp</b>${note || ""}</div>`;
-    }
-    const dir = cur > prev ? "▲" : cur < prev ? "▼" : "＝";
-    const pct = prev > 0 ? ` ${(cur - prev) / prev * 100 >= 0 ? "+" : ""}${Math.round((cur - prev) / prev * 100)}%` : "";
-    return `<div class="d">近7天 ${fmt(cur)} vs 前7天 ${fmt(prev)} <b>${dir}${pct}</b>${note || ""}</div>`;
-  };
-  // 网关点数按日均比: 前7天窗口可能跨过接入日(未采集≠0), credit_days 披露窗口有效天数
-  const creditNote = P.credit_days != null && P.credit_days < 7 ? ` · 前窗口仅接入后 ${P.credit_days} 天` : "";
-  const items = [
-    [fmtMoney(k.cost), "总成本 · WorkBuddy 链($)", delta(L.cost, P.cost, v => "$" + v)],
-    [fmtCredit(k.credit), "网关链消耗(点数)", delta(L.credit_daily, P.credit_daily, v => fmtInt(Math.round(v)) + " 点/天", false, creditNote)],
-    [fmtInt(k.requests), "请求次数(两链)", delta(L.req, P.req, v => fmtInt(v))],
-    [k.cache_rate == null ? "-" : k.cache_rate + "%", "缓存命中率(两链)", delta(L.cache_rate, P.cache_rate, v => v + "%", true)],
-    [k.codex_requests ? fmtPrice(k.cost / k.codex_requests) : "-", "WorkBuddy 均价/请求", delta(L.cost_per_req, P.cost_per_req, fmtPrice)],
-  ];
-  box.innerHTML = items.map(([v, t, d]) => `<div class="kpi"><div class="v">${v}</div><div class="k">${t}</div>${d || ""}</div>`).join("");
-  const gwModels = k.models.filter(m => m.chain === "gateway").length;
-  $("#modelSub").textContent = `上带 = WorkBuddy 链($) · 下带 = 网关链(点数, ${gwModels} 个模型) · 点击日期柱看当日模型占比饼图`;
-  $("#meta").textContent = k.requests
+// 元信息与审计脚注: C3/C4 删除头部卡片后, #meta 成为唯一写入目标
+function renderMeta() {
+  const k = D.kpi;
+  const scope = k.requests
     ? `数据范围 ${k.range} (UTC+8) · 截至 ${k.max_dt} · 生成于 ${D.generated} · 浅色日期的数据可能不完整`
     : "尚无用量记录。";
-}
-
-// 图1: 每日成本双带 + 请求线(上带右轴) + 两条 MA7 虚线; 下带虚竖线 = 网关接入日
-function renderDaily() {
-  drawDailyBand("#chDaily", "cost", fmtMoney, ACC, { reqLine: true, maKey: "ma7", name: "WorkBuddy 链", markTop: 3 });
-  drawDailyBand("#chDailyG", "credit", fmtCredit, "var(--c4)", { reqLine: false, maKey: "ma7g", name: "网关链", startDay: D.kpi.gw_start, markTop: 3 });
-}
-// 图2: 模型堆叠双带
-function renderModel() {
-  drawStackBand("#chModel", "parts", "cost", fmtMoney, "#modelLegend", "codex");
-  drawStackBand("#chModelG", "credit_parts", "credit", fmtCredit, "#modelLegend", "gateway");
-}
-// 图3: 时段分布双带 — 全程汇总, 或点击上方日期柱后穿透的当日 0-23 分布
-function hourRows(ds) {
-  // 全程: D.hourly 已补零; 当日: day_detail.hours 为稀疏表 [时, 值, 次], 缺时补零; 两链单位不同, 各填各的列
-  if (!ds) return D.hourly;
-  const rows = Array.from({ length: 24 }, (_, h) => ({ hour: h, req: 0, cost: 0, credit: 0 }));
-  const det = (D.day_detail || {})[ds];
-  if (det) ["codex", "gateway"].forEach(chain => {
-    const key = chain === "codex" ? "cost" : "credit";
-    (det.hours[chain] || []).forEach(([h, v, req]) => { rows[h].req += req; rows[h][key] = v; });
-  });
-  return rows;
-}
-function renderHour() {
-  const ds = SEL.day, hs = hourRows(ds), H = 200;
-  const dayInfo = ds ? D.days.find(d => d.day === ds) : null;
-  const allZero = ds ? hs.every(h => !h.req) : false;
-  function band(sel, valKey, fmt, color, reqLine) {
-    const f = frame(sel, H, reqLine ? 44 : 10), { svg, ml, mt, pw, ph } = f;
-    const maxV = niceMax(Math.max(...hs.map(h => h[valKey]), allZero ? 1 : 0.1));
-    const yV = v => mt + ph - (v / maxV) * ph;
-    f.owner = svg;
-    yGrid(f, yV, Array.from({length: 5}, (_, i) => maxV * i / 4), fmt, ml, pw);
-    if (reqLine) {
-      const maxR = niceMax(Math.max(...hs.map(h => h.req), 1));
-      const yR = v => mt + ph - (v / maxR) * ph;
-      Array.from({length: 5}, (_, i) => maxR * i / 4).forEach(v =>
-        el("text", { x: ml + pw + 6, y: yR(v) + 4, "font-size": 10.5, fill: MUTED }, svg).textContent = Math.round(v));
-      el("path", { d: hs.map((h, i) => `${i ? "L" : "M"}${ml + pw / 24 * i + pw / 48},${yR(h.req)}`).join(""),
-        fill: "none", stroke: "var(--c2)", "stroke-width": 1.6 }, svg);
-    }
-    el("line", { x1: ml, x2: ml + pw, y1: mt + ph, y2: mt + ph, stroke: FG, "stroke-width": 1 }, svg);
-    const bw = pw / 24 * 0.66;
-    hs.forEach((h, i) => {
-      const x = ml + pw / 24 * i + (pw / 24 - bw) / 2;
-      if (h[valKey] > 0) {
-        const r = el("rect", { x, y: yV(h[valKey]), width: bw, height: mt + ph - yV(h[valKey]), fill: color, rx: 1.5, "fill-opacity": 0.85 }, svg);
-        bindTip(r, `<b>${String(h.hour).padStart(2, "0")}:00–${String(h.hour).padStart(2, "0")}:59</b><br>WorkBuddy <b>${fmtMoney(h.cost)}</b> · 网关 <b>${fmtCredit(h.credit)}</b> · ${fmtInt(h.req)} 次`);
-      }
-      if (i % 2 === 0)
-        el("text", { x: x + bw / 2, y: mt + ph + 14, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg).textContent = String(h.hour).padStart(2, "0");
-    });
-    hs.forEach((h, i) => {
-      const hit = el("rect", { x: ml + pw / 24 * i, y: mt, width: pw / 24, height: ph, fill: "transparent" }, svg);
-      bindTip(hit, `<b>${String(h.hour).padStart(2, "0")}:00 时段(${ds ? "当日" : "全程"})</b><br>WorkBuddy <b>${fmtMoney(h.cost)}</b> · 网关 <b>${fmtCredit(h.credit)}</b><br>${fmtInt(h.req)} 次`);
-    });
-  }
-  band("#chHour", "cost", fmtMoney, ACC, true);
-  band("#chHourG", "credit", fmtCredit, "var(--c4)", false);
-  const ht = $("#hourTitle");
-  if (ht) ht.textContent = ds ? `时段分布 · ${ds}` : "时段分布(全程汇总)";
-  const hsub = $("#hourSub");
-  if (hsub) hsub.textContent = (ds
-    ? `${dayInfo && dayInfo.partial ? "当日数据可能不完整 · " : ""}${allZero ? "当日无请求记录 · " : ""}再次点击同一日期柱返回全程汇总`
-    : "点击上方「每日成本」「每日模型构成」图中的日期柱, 穿透到该日分布")
-    + " · 上带 = WorkBuddy 链成本($) + 橙线请求次数 · 下带 = 网关链用量(点数)";
+  // 审计脚注 (03 文档 §5(C)): 被删 KPI 的口径说明保留在说明区, 不做头部卡
+  const audit = " · 口径说明：成本与用量均为投入侧指标，不代表产出或价值；WorkBuddy 链 $ 为来源日志记录的估算成本，网关链为点数（credits），两者单位不同，不可相加或换算；请求次数为两链合并、未去重的活动量计数，含失败请求与自动化任务流量，不可当作人工使用量；旧口径缓存指标不可与 Token 面板缓存占比直接比较。";
+  $("#meta").textContent = scope + audit;
 }
 // 文本超出 viewBox 宽度时整体压缩 (长模型名标签), 避免被 SVG 裁剪
 function fitText(t, vbW) {
@@ -619,163 +537,18 @@ function fitText(t, vbW) {
     }
   } catch (e) { /* 元素未渲染时量宽失败则跳过 */ }
 }
-// 图3b(穿透): 选中日模型占比饼图 — 两链各一饼, 按本链成本单位算占比 (两种单位不混算)
-function renderPie() {
-  const ds = SEL.day, wrap = $("#pieWrap");
-  if (!wrap) return;
-  // 只切可见性与清空两个 piebox —— 不能动 wrap 自身的 innerHTML, 否则静态的 pieSub/.pies 结构被销毁
-  if (!ds) { wrap.style.display = "none"; return; }
-  const det = (D.day_detail || {})[ds] || {};
-  const partial = (D.days.find(d => d.day === ds) || {}).partial;
-  wrap.style.display = "";
-  $("#pieSub").textContent = `${ds} 各模型占比 (按本链成本单位)${partial ? " · 当日数据可能不完整" : ""} · 悬停扇区看明细 · 再次点击同一日期柱返回全程`;
-  [["#chPieCodex", "codex", "WorkBuddy 链 · 占比按 $", fmtMoney],
-   ["#chPieGw", "gateway", "网关链 · 占比按 点数", fmtCredit]].forEach(([sel, chain, title, fmt]) => {
-    const box = $(sel);
-    box.innerHTML = `<h4>${title} · ${ds.slice(5)}</h4>`;
-    const entries = (det.models[chain] || []).map(([model, v, req]) => ({ model, v, req })).filter(p => p.v > 0);
-    const total = entries.reduce((a, p) => a + p.v, 0);
-    if (!entries.length || total <= 0) {
-      box.insertAdjacentHTML("beforeend", `<div class="sub">当日无记录</div>`);
-      return;
-    }
-    // 扇区颜色与堆叠柱/图例一致: 按模型在本链模型表中的序号取色
-    const names = D.kpi.models.filter(m => m.chain === chain).map(m => m.model);
-    const colorOf = (p) => colorAt(names.indexOf(p.model));
-    const w = Math.max(box.clientWidth || 0, 300), h = 150, cx = 78, cy = 78, r = 58;
-    const svg = el("svg", { viewBox: `0 0 ${w} ${h}`, height: h }, box);
-    let a0 = -Math.PI / 2;
-    entries.forEach((p, j) => {
-      const frac = p.v / total, a1 = a0 + frac * 2 * Math.PI;
-      const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
-      const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
-      const seg = frac >= 0.9999
-        ? el("circle", { cx, cy, r, fill: colorOf(p, j), "fill-opacity": 0.9 }, svg)
-        : el("path", { d: `M${cx},${cy} L${x0},${y0} A${r},${r} 0 ${frac > 0.5 ? 1 : 0} 1 ${x1},${y1} Z`,
-                       fill: colorOf(p, j), "fill-opacity": 0.9, stroke: "var(--card, #1c2330)", "stroke-width": 1 }, svg);
-      bindTip(seg, `<b>${escapeHtml(p.model)}</b><br>${fmt(p.v)} · ${fmtInt(p.req)} 次 · 占 <b>${(frac * 100).toFixed(1)}%</b>`);
-      a0 = a1;
-    });
-    // 右侧图例: 模型 · 占比 · 数值 · 次数
-    const lh = Math.min(18, 110 / Math.max(entries.length, 1));
-    const y0l = cy - (entries.length - 1) * lh / 2;
-    entries.forEach((p, j) => {
-      const y = y0l + j * lh;
-      el("rect", { x: cx + r + 16, y: y - 8, width: 10, height: 10, rx: 2, fill: colorOf(p, j) }, svg);
-      const nm = p.model.length > 22 ? p.model.slice(0, 21) + "…" : p.model;
-      const t = el("text", { x: cx + r + 31, y, "font-size": 11, fill: FG }, svg);
-      t.textContent = `${nm} ${(p.v / total * 100).toFixed(1)}% · ${fmt(p.v)} · ${p.req}次`;
-      fitText(t, w);
-    });
-    const totReq = entries.reduce((a, p) => a + p.req, 0);
-    const tSum = el("text", { x: cx + r + 16, y: cy + (entries.length - 1) * lh / 2 + 22, "font-size": 11, "font-weight": 600, fill: FG }, svg);
-    tSum.textContent = `合计 ${fmt(total)} · ${fmtInt(totReq)} 次`;
-    fitText(tSum, w);
-  });
-}
-// 穿透交互: 点击任一日期柱 → 时段分布与模型饼图跟随该日; 再点同一柱返回全程
+// 穿透交互: 已删除按模型构成卡后无日期柱入口; 保留仅供历史调用, 不再触碰已删节点
 function toggleDay(ds) {
   SEL.day = SEL.day === ds ? null : ds;
-  renderDaily(); renderModel(); renderHour(); renderPie();
+  renderLegacyToken();
 }
-// 图4: 星期×时段热力图 (颜色=请求数, 两链成本单位不同不能混着上色; rows=[次数,美元,点数])
-// 分母归一: 各星期在覆盖区间内出现次数不同(如 周四×5 vs 周一×3), 颜色与格内数字一律用
-// 日均(合计÷出现次数), 合计只在悬停里披露 — 基准率思维: 先找分母再比较。
-function renderHeat() {
-  const rows = D.wh, rowH = 26, top = 22, legendH = 58, totalW = 46;
-  // 统计期间: 行 = 星期几, 聚合自 days 覆盖的日期; ≤7 天时每星期几至多出现一次, 行标直接带日期
-  const days = D.days || [], N = days.length;
-  const cn = ds => `${+ds.slice(5, 7)}月${+ds.slice(8, 10)}日`;
-  const rangeCn = N ? `${cn(days[0].day)}–${cn(days[N - 1].day)}` : "";
-  const wdDate = {};
-  days.forEach(d => {
-    const dt = d.day, wd = new Date(Date.UTC(+dt.slice(0, 4), +dt.slice(5, 7) - 1, +dt.slice(8, 10))).getUTCDay();
-    if (!(wd in wdDate)) wdDate[wd] = dt.slice(5).replace("-", "/");
-  });
-  const showDates = N > 0 && N <= 7, WDN = [1, 2, 3, 4, 5, 6, 0]; // wh 行序 = 周一..周日 → getDay 值
-  const box = $("#chHeat"); box.textContent = "";
-  const w = Math.max(box.clientWidth || 0, 320), H = top + rows.length * rowH + legendH;
-  const svg = el("svg", { viewBox: `0 0 ${w} ${H}`, height: H }, box);
-  const ml = showDates ? 96 : 64, mr = 10, pw = w - ml - mr, gw = pw - totalW;
-  const cw = gw / 24, ch = rowH;
-  // 日均矩阵 (行合计 ÷ 该行星期出现次数 n); 无 n 信息时退化为合计
-  const means = rows.map(r => r.rows[0].map(v => r.n ? v / r.n : v));
-  const maxV = Math.max(...means.flatMap(m => m), 0.01);
-  const totReq = rows.flatMap(r => r.rows[0]).reduce((a, b) => a + b, 0);
-  const hh = n => String(n).padStart(2, "0");
-  const fmtMean = m => m >= 1000 ? (m / 1000).toFixed(1).replace(/\.0$/, "") + "k"
-    : m >= 100 ? String(Math.round(m)) : String(Math.round(m * 10) / 10);
-  const tipHtml = (r, hi) => {
-    const v = r.rows[0][hi], m = means[rows.indexOf(r)][hi];
-    return `<b>${r.lbl} ${hh(hi)}:00–${hh(hi)}:59</b>${showDates ? "" : `（${rangeCn} 期间 ${r.n || "?"} 个${r.wd}）`}<br>日均 <b>${fmtMean(m)}</b> 次/天 · 合计 ${fmtInt(v)} 次${totReq > 0 ? ` · 占全程 <b>${(v / totReq * 100).toFixed(1)}%</b>` : ""}<br>WorkBuddy ${fmtMoney(r.rows[1][hi])} · 网关 ${fmtCredit(r.rows[2][hi])}`;
-  };
-  // 顶部小时刻度(每2小时) + 右侧日均列表头
-  for (let h = 0; h < 24; h += 2)
-    el("text", { x: ml + cw * h + cw / 2, y: 8, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg)
-      .textContent = hh(h);
-  el("text", { x: ml + gw + totalW / 2, y: 8, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg).textContent = showDates ? "合计" : "日均";
-  // 图例渐变 (0 → 全程最大格, 日均口径)
-  const grad = el("linearGradient", { id: "heatGrad", x1: 0, y1: 0, x2: 1, y2: 0 }, el("defs", {}, svg));
-  el("stop", { offset: "0", "stop-color": ACC, "stop-opacity": 0.1 }, grad);
-  el("stop", { offset: "1", "stop-color": ACC, "stop-opacity": 1 }, grad);
-  rows.forEach((r, ri) => {
-    const y = top + ch * ri;
-    const lbl = r.wd + (showDates && wdDate[WDN[ri]] ? " " + wdDate[WDN[ri]] : (r.n ? " ×" + r.n : ""));
-    r.lbl = lbl;
-    const dayReq = r.rows[0].reduce((a, b) => a + b, 0);
-    const dayUsd = r.rows[1].reduce((a, b) => a + b, 0);
-    const dayCred = r.rows[2].reduce((a, b) => a + b, 0);
-    el("text", { x: ml - 8, y: y + ch / 2 + 4, "text-anchor": "end", "font-size": 11, fill: MUTED }, svg).textContent = lbl;
-    r.rows[0].forEach((v, hi) => {
-      const m = means[ri][hi], t = m / maxV;
-      const c = el("rect", { x: ml + cw * hi + 1, y: y + 1.5, width: cw - 2, height: ch - 3,
-                             fill: ACC, rx: 2.5, "fill-opacity": v > 0 ? 0.1 + 0.9 * t : 0.05,
-                             stroke: v > 0 ? "none" : GRID, "stroke-width": 0.5 }, svg);
-      if (v > 0 && cw >= 22) // 格子够宽才画数字(日均); 深色格用白字
-        el("text", { x: ml + cw * hi + cw / 2, y: y + ch / 2 + 3.5, "text-anchor": "middle", "font-size": 9, "font-weight": 600,
-                     fill: t > 0.55 ? "#fff" : FG }, svg)
-          .textContent = fmtMean(m);
-      bindTip(c, tipHtml(r, hi));
-    });
-    const dayMean = r.n ? dayReq / r.n : dayReq;
-    el("text", { x: ml + gw + totalW / 2, y: y + ch / 2 + 4, "text-anchor": "middle", "font-size": 11, "font-weight": 600, fill: FG }, svg)
-      .textContent = fmtInt(Math.round(dayMean));
-    bindTip(el("rect", { x: ml + gw + 2, y, width: totalW - 4, height: ch, fill: "transparent" }, svg),
-      `<b>${lbl} 全天</b>${showDates ? "" : ` · ${rangeCn} 期间 ${r.n || "?"} 个${r.wd}`}<br>日均 <b>${fmtInt(Math.round(dayMean))}</b> 次/天 · 合计 ${fmtInt(dayReq)} 次${totReq > 0 ? ` · 占全程 <b>${(dayReq / totReq * 100).toFixed(1)}%</b>` : ""}<br>WorkBuddy ${fmtMoney(dayUsd)} · 网关 ${fmtCredit(dayCred)}`);
-  });
-  // 日均最忙格子白框描边 (前景色, 深色块上可见)
-  const flatMeans = means.flatMap(m => m);
-  const pk = maxV > 0.01 ? flatMeans.indexOf(maxV) : -1;
-  if (pk >= 0) {
-    const pr = rows[Math.floor(pk / 24)], phi = pk % 24;
-    bindTip(el("rect", { x: ml + cw * phi + 1, y: top + ch * Math.floor(pk / 24) + 1.5, width: cw - 2, height: ch - 3,
-                         fill: "none", stroke: FG, "stroke-width": 1.2, rx: 2.5 }, svg),
-      tipHtml(pr, phi));
-  }
-  el("line", { x1: ml + gw + 1, x2: ml + gw + 1, y1: top, y2: top + rows.length * ch, stroke: GRID, "stroke-width": 1 }, svg);
-  // 底部颜色图例 + 统计期间 + 读图说明 (明确星期行聚合自哪段日期)
-  const ly = top + rows.length * ch + 10, lw = 160;
-  el("rect", { x: ml, y: ly, width: lw, height: 9, fill: "url(#heatGrad)", rx: 2 }, svg);
-  el("text", { x: ml, y: ly + 20, "font-size": 10, fill: MUTED }, svg).textContent = "0 次/天";
-  el("text", { x: ml + lw / 2, y: ly + 20, "text-anchor": "middle", "font-size": 10, fill: MUTED }, svg)
-    .textContent = "约" + fmtMean(maxV / 2) + " 次/天";
-  el("text", { x: ml + lw, y: ly + 20, "text-anchor": "end", "font-size": 10, fill: MUTED }, svg)
-    .textContent = "最深 " + fmtMean(maxV) + " 次/天";
-  el("text", { x: ml, y: ly + 36, "font-size": 10, fill: FG }, svg)
-    .textContent = N ? `统计期间 ${rangeCn}${N > 7 ? `（共 ${N} 天，每行 = 期间内该星期几日均）` : `（共 ${N} 天）`}` : "暂无数据";
-  el("text", { x: ml, y: ly + 50, "font-size": 10, fill: MUTED }, svg)
-    .textContent = "每列 = 1 小时 · 空格 = 0 次 · 白框 = 日均最忙时段 · 颜色与数字 = 日均(合计÷×N 出现次数)" + (showDates ? " · 行尾日期 = 该星期几当天" : "");
-  const sub = $("#heatSub");
-  if (sub && rangeCn)
-    sub.textContent = `统计期间 ${rangeCn}${N > 7 ? `（共 ${N} 天，每行 = 期间内该星期几日均）` : `（共 ${N} 天）`}；每格 = 星期几 × 小时（北京时间），颜色/数字 = 日均请求数（按 ×N 出现次数归一，消除各星期天数差），白框 = 日均最忙时段；悬停看合计/日均与两种成本，右侧为日均合计`;
-}
-// 图5: 缓存命中率 (两链合并)
+// 图5: 旧口径缓存指标 (两链合并)
 function renderCache() {
   const days = D.days.filter(d => d.cache_rate != null), H = 200;
   const cc = D.kpi.chain_cache || {};
   const sub = $("#cacheSub");
   if (sub) // 分链披露: 两链提示词结构不同, 合并值掩盖差异
-    sub.textContent = `缓存读 tokens ÷ (缓存读 + 未缓存输入) — 全程: 两链合并 ${D.kpi.cache_rate ?? "-"}% · WorkBuddy ${cc.codex ?? "-"}% · 网关 ${cc.gateway ?? "-"}% — 越高越省, 掉下去通常是长间隔后冷启动`;
+    sub.textContent = `旧版计算（输入是否已含缓存未归一化） — 全程: 两链合并 ${D.kpi.cache_rate ?? "-"}% · WorkBuddy ${cc.codex ?? "-"}% · 网关 ${cc.gateway ?? "-"}% — 越高越省, 掉下去通常是长间隔后冷启动`;
   const f = frame("#chCache", H), { svg, ml, mt, pw, ph } = f;
   const y = v => mt + ph - (v / 100) * ph;
   f.owner = svg;
@@ -792,7 +565,7 @@ function renderCache() {
     const cx = ml + band * i + band / 2, cy = y(d.cache_rate);
     const dot = el("circle", { cx, cy, r: 3, fill: "var(--c3)", "fill-opacity": 0 }, svg);
     const hit = el("rect", { x: ml + band * i, y: mt, width: band, height: ph, fill: "transparent" }, svg);
-    bindTip(hit, `<b>${d.day}</b><br>缓存命中率 <b>${d.cache_rate}%</b>`);
+    bindTip(hit, `<b>${d.day}</b><br>旧口径缓存指标 <b>${d.cache_rate}%</b>`);
     dot.addEventListener("mouseenter", () => dot.setAttribute("fill-opacity", 1));
     dot.addEventListener("mouseleave", () => dot.setAttribute("fill-opacity", 0));
     if (i % step === 0 || i === n - 1)
@@ -863,7 +636,10 @@ function renderLat() {
   });
 }
 
-function renderAll() { renderKpis(); renderDaily(); renderModel(); renderHour(); renderPie(); renderHeat(); renderCache(); renderErr(); renderLat(); }
+// Token 图（#chHour/#chHourG/#chHeat）由 token_usage.py 的 window.TK.renderLegacy() 统一绘制，
+// 本模板不再保留旧 renderHour/renderHeat，避免两套数据源。
+function renderLegacyToken() { if (window.TK && typeof window.TK.renderLegacy === "function") window.TK.renderLegacy(); }
+function renderAll() { renderLegacyToken(); renderCache(); renderErr(); renderLat(); renderMeta(); }
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(renderAll, 150); });
 renderAll();
 </script>
@@ -942,7 +718,9 @@ def summarize(p):
 
 def render_html(payload):
     """把快照渲染成自包含看板 HTML（宿主报表与控制台 /usage/dashboard 共用同一模板）。"""
-    return HTML.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("</", "<\\/"))
+    import token_usage
+    legacy = HTML.replace("__DATA__", json.dumps(payload, ensure_ascii=False).replace("</", "<\\/"))
+    return legacy.replace("<body>", "<body>" + token_usage.render_panel(payload.get("token_usage")) + "<h2>运行诊断</h2>", 1)
 
 
 def write_text(path, text):

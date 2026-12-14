@@ -47,6 +47,7 @@ PERMISSIONS = {
     ("GET", "summary"): "status",
     ("GET", "media/status"): "media",
     ("GET", "usage"): "status",
+    ("GET", "text/tasks"): "status",
     ("POST", "usage/refresh"): "usage_refresh",
     ("GET", "session"): "accounts",
     ("GET", "hermes/key"): "keys",

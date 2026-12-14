@@ -91,9 +91,11 @@ class AccountService:
                     raise ValueError("已有登录会话在进行，请等待完成或取消后再试")
             if file is not None:
                 # 离线账号「继续扫码」：复用 login -auth 的按文件写凭据能力，重新登录到既有凭据。
+                # 网关暂停（401/受限）的账号凭据已被改名为 <file>.disabled，这里同样允许
+                # 继续扫码——重新登录成功后凭据恢复为生效文件，是暂停账号唯一的恢复路径。
                 if not self._settings().filename_re.match(file):
                     raise ValueError("账号文件名无效")
-                if not (self._settings().root / file).is_file():
+                if self._credential_path(file) is None:
                     raise ValueError("账号凭据文件不存在，无法继续扫码")
                 if self._pool_of(file) != checkin_only:
                     raise ValueError("账号池类型不匹配，请刷新页面后重试")
@@ -143,6 +145,13 @@ class AccountService:
                     except self._process_api().TimeoutExpired:
                         s.proc.kill()
                         s.proc.wait()
+            # 暂停账号重新扫码成功后，生效凭据已由 login 写好，顺手清掉旧的
+            # <file>.disabled 残留，避免网关或运维误判账号仍处于暂停态。
+            try:
+                if (self._settings().root / s.filename).is_file():
+                    (self._settings().root / (s.filename + ".disabled")).unlink(missing_ok=True)
+            except OSError:
+                pass
             with self._sessions_lock:
                 s.output.clear()
                 s.url = ""
@@ -181,12 +190,26 @@ class AccountService:
             if s is not None:
                 self._stop_login(s)
 
+    def _credential_path(self, filename: str) -> Path | None:
+        """返回账号凭据文件：优先用当前生效文件，其次用网关暂停后的 ``<file>.disabled``。
+
+        网关遇到 401/受限账号会把凭据改名成 ``<file>.disabled``（调度立即停止），
+        但 status.json 仍列出该账号，控制台也照常渲染它的行。池标记、自动签到
+        标记、移除归档这些操作只动旁路文件，必须对暂停账号继续可用，否则点击
+        「代签到」只会报「凭据文件不存在」。
+        """
+        live = self._settings().root / filename
+        if live.is_file():
+            return live
+        paused = self._settings().root / (filename + ".disabled")
+        return paused if paused.is_file() else None
+
     def remove_account(self, filename: str) -> None:
         if not self._settings().filename_re.fullmatch(filename):
             raise ValueError("凭据文件名无效")
         with self._login_lock:
-            src = self._settings().root / filename
-            if not src.is_file():
+            src = self._credential_path(filename)
+            if src is None:
                 raise ValueError("凭据文件不存在")
             disabled = self._settings().root / ".disabled"
             disabled.mkdir(mode=0o700, exist_ok=True)
@@ -196,7 +219,7 @@ class AccountService:
         if not self._settings().filename_re.fullmatch(filename):
             raise ValueError("凭据文件名无效")
         with self._login_lock:
-            if not (self._settings().root / filename).is_file():
+            if self._credential_path(filename) is None:
                 raise ValueError("凭据文件不存在")
             with self._sessions_lock:
                 if any(s.filename == filename and s.finished_at is None for s in self.sessions.values()):
@@ -221,7 +244,7 @@ class AccountService:
         if not self._settings().filename_re.fullmatch(filename):
             raise ValueError("凭据文件名无效")
         with self._login_lock:
-            if not (self._settings().root / filename).is_file():
+            if self._credential_path(filename) is None:
                 raise ValueError("凭据文件不存在")
             value = b"enabled\n" if enabled else b"disabled\n"
             self._atomic_write(self._settings().root / (filename + self._settings().account_auto_checkin_suffix), value)
